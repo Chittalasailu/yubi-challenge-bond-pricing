@@ -25,6 +25,8 @@ Other targets: `make test`, `make stress` (3,000 random bonds per property), `ma
 
 A GitHub Actions workflow (`.github/workflows/docker.yml`) runs `make run` on Ubuntu for every push, so each commit's Docker build, in-image test suite and sample run are checked on a clean machine.
 
+Pinning: the base image is pinned by digest, every package in `requirements.txt` (transitive ones included) is pinned to one version with the sha256 of each published file, and every install runs `pip install --no-deps --require-hashes` followed by `pip check` in the image. The CI action is pinned to a commit. A test checks all three.
+
 ## What it handles
 
 | Area | Supported |
@@ -90,7 +92,7 @@ src/bondengine/
 * `quotes.csv`: `bond_id,trade_date,quote_type(CLEAN_PRICE|YIELD),bid,ask,quantity,source`. Prices are per 100 of outstanding notional and `quantity` is original face, so an amortised bond settles on `quantity × outstanding / face`. For callable bonds, a `YIELD` quote is read as a yield to worst, and `bid_yield`/`ask_yield` are yields to worst.
 * `curve.csv`: `kind(ZERO|PAR),tenor_years,rate,frequency`
 * `trades.csv`: `bond_id,price,quantity`
-* `config.json`: `as_of` plus the validation thresholds (price band, yield band, staleness, `max_relative_spread` for price quotes, `max_yield_spread` for yield quotes)
+* `config.json`: `as_of` plus the validation thresholds (price band, yield band, staleness, `max_relative_spread` for price quotes, `max_yield_spread` for yield quotes). It is checked before anything is priced: an unknown or misspelt setting, a number written as text, a negative staleness, a non-positive spread limit or an upside-down band stops the run with a one-line `error: config.json: ...` and exit code 2.
 * `holidays_<CAL>.csv` (e.g. `holidays_IN.csv`): optional dated holidays added to that calendar for this run only. `run`, `price` and `serve` all read them from the same `--data` folder, so the batch and the API agree on business days.
 
 All input files are read as UTF-8, with or without the byte-order mark that Excel adds. A `curve.csv` that cannot be used (a bad row, or a par rate no discount factor can fit) is reported in `rejections.csv` with stage `curve`; the book is still priced and only the Z-spread column is left blank. The batch run applies the sanity bands to the implied side too, as the API does: the price implied by a YIELD quote and the yield to worst implied by a price quote.
@@ -144,13 +146,14 @@ Response (200), for the request above:
 | 408 | the request body did not arrive within the 10 s socket timeout |
 | 413 | the body is over 256 KB |
 | 500 | an unexpected fault (the connection still gets an answer) |
+| 503 | 4 requests were already pricing and none finished within 10 s; retry after the `Retry-After` seconds |
 
-Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Each socket read times out after 10 s, so a client that stalls mid-request gets a 408 (or a closed connection) and cannot hold a handler thread. Callable bonds return the worst-case workout.
+Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Each socket read times out after 10 s, so a client that stalls mid-request gets a 408 (or a closed connection) and cannot hold a handler thread. Load is bounded: at most 256 connections are served at once (one past that is closed straight away, without a thread), and at most 4 requests price at the same time, since the largest allowed callable bond (1,440 monthly periods with a call on each coupon date) costs a few seconds of CPU. Callable bonds return the worst-case workout.
 
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 211 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 231 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
@@ -163,4 +166,5 @@ The suite has these kinds of test:
 * **Settlement edges (`tests/test_settlement_edges.py`):** a coupon that a PRECEDING or MODIFIED_FOLLOWING adjustment pays on or before settlement goes to the seller (negative accrued, as when ex-coupon), wide yield quotes are rejected, and the API refuses a weekend or holiday `settlement_date`.
 * **Input strictness (`tests/test_input_strictness.py`):** a coupon bond without a `coupon_rate` and coupon steps outside the bond's life are rejected, bad trade prints become rows in `rejections.csv`, rejections sort by row number, the API takes only JSON numbers, and spaces around a term sheet's `bond_id` are removed so it matches its quotes and trades.
 * **Error messages (`tests/test_error_messages.py`):** curve errors name the file line and field, quote errors name the side and field, a yield sent as 8 for 8% gets a hint, a matured bond's error gives its dates, 400 and 413 are told apart, and every numeric cell of `pricing.csv` is a plain number.
+* **Limits and config (`tests/test_limits_and_config.py`):** each kind of bad `config.json` is a one-line error, the schedule cap error gives the dates and the limit, connections over the cap are closed and the slot comes back, pricing over the cap waits and then gets 503 with `Retry-After`, an oversized body always gets its 413 (the refused body is drained first, so the client never sees a connection reset), and every requirement, the base image and the CI action are pinned by hash.
 * **Adversarial inputs (`tests/test_adversarial_inputs.py`):** files saved with a byte-order mark give byte-identical outputs, a par rate that cannot be fitted raises instead of looping, a bad curve costs only the Z-spread, stalled API clients get a 408 or a closed connection within the timeout, a client that resets mid-request leaves no traceback, the batch run refuses out-of-band implied prices and yields, and a missing input file is a one-line error with exit code 2.

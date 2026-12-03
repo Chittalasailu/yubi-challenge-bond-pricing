@@ -11,11 +11,19 @@ day in the bond's calendar. Inputs and results outside the default sanity
 bands of quote validation (PRICE_BAND, YIELD_BAND) are refused. Each socket
 read times out after REQUEST_TIMEOUT_S, so a stalled client cannot hold a
 handler thread.
+
+Load is bounded. At most MAX_CONNECTIONS connections are served at once; a
+connection beyond that is closed at once instead of getting a thread. At most
+MAX_PRICING requests price at the same time (one large callable bond costs a
+few seconds of CPU); a request that cannot start within REQUEST_TIMEOUT_S gets
+503 with Retry-After.
 """
 from __future__ import annotations
 
 import json
 import math
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -27,6 +35,14 @@ from .pricing import price_from_yield, price_to_worst, yield_from_price, yield_t
 
 MAX_BODY = 256 * 1024
 REQUEST_TIMEOUT_S = 10.0   # per socket read; a pricing request is a few hundred bytes
+MAX_CONNECTIONS = 256      # open connections served at once; each holds one handler thread
+MAX_PRICING = 4            # requests pricing at once; pure-Python CPU work shares one core anyway
+# Before a 413, up to this much of the refused body is read and thrown away,
+# for at most DRAIN_S seconds. Closing a socket with unread data makes the OS
+# send a reset, and a client still sending its body would then see "connection
+# reset" instead of the 413.
+MAX_DRAIN = 4 * MAX_BODY
+DRAIN_S = 2.0
 
 
 # Errors caused by bad input: answered with 400. OverflowError (an
@@ -95,16 +111,40 @@ class Handler(BaseHTTPRequestHandler):
         self.timeout = getattr(self.server, "request_timeout", REQUEST_TIMEOUT_S)
         super().setup()
 
-    def _send(self, code: int, body: dict) -> None:
+    def _send(self, code: int, body: dict, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(body).encode()
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
         except OSError:   # client went away or stopped reading: drop the reply, not a traceback
             self.close_connection = True
+
+    def _discard(self, length: int) -> None:
+        """Read and drop up to MAX_DRAIN bytes of a refused body, within DRAIN_S seconds."""
+        left = min(length, MAX_DRAIN)
+        deadline = time.monotonic() + DRAIN_S
+        try:
+            while left > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.connection.settimeout(min(remaining, self.timeout))
+                chunk = self.rfile.read1(min(left, 64 * 1024))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:   # timeout or reset: answer anyway, then close
+            pass
+        finally:
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/healthz":
@@ -121,6 +161,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length > MAX_BODY:
+            self.close_connection = True
+            self._discard(length)
             self._send(413, {"error": f"request body of {length} bytes is over the {MAX_BODY}-byte limit"})
             return
         if length <= 0:
@@ -139,6 +181,11 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._send(400, {"error": "request body shorter than Content-Length"})
             return
+        slots = getattr(self.server, "pricing_slots", None)
+        if slots is not None and not slots.acquire(timeout=self.timeout):
+            self._send(503, {"error": f"server busy: {self.server.max_pricing} requests are already "
+                                      f"pricing; retry shortly"}, {"Retry-After": "1"})
+            return
         try:
             payload = json.loads(raw)
             body = handle_price(payload, getattr(self.server, "holidays", None))
@@ -149,16 +196,48 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001 - a bug must still produce a response, not a dropped socket
             self._send(500, {"error": "internal error"})
             return
+        finally:
+            if slots is not None:
+                slots.release()
         self._send(200, body)
 
     def log_message(self, fmt, *args) -> None:  # keep test output quiet
         pass
 
 
+class BoundedServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with a cap on open connections, so a flood of idle
+    or slow clients cannot create threads without limit."""
+
+    def __init__(self, address, handler, max_connections: int = MAX_CONNECTIONS):
+        self.connection_slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self.connection_slots.acquire(blocking=False):
+            self.shutdown_request(request)   # over the cap: close now rather than queue a thread
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connection_slots.release()
+
+
 def make_server(host: str = "127.0.0.1", port: int = 8080,
                 holidays: HolidayMap | None = None,
-                request_timeout: float = REQUEST_TIMEOUT_S) -> ThreadingHTTPServer:
-    srv = ThreadingHTTPServer((host, port), Handler)
+                request_timeout: float = REQUEST_TIMEOUT_S,
+                max_connections: int = MAX_CONNECTIONS,
+                max_pricing: int = MAX_PRICING) -> ThreadingHTTPServer:
+    srv = BoundedServer((host, port), Handler, max_connections)
     srv.holidays = dict(holidays or {})   # read-only after start; shared by handler threads
     srv.request_timeout = request_timeout
+    srv.max_pricing = max_pricing
+    srv.pricing_slots = threading.BoundedSemaphore(max_pricing)
     return srv

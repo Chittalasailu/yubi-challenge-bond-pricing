@@ -10,7 +10,7 @@ import csv
 import json
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from fractions import Fraction
@@ -220,6 +220,30 @@ def _load_curve(path: Path) -> tuple[ZeroCurve | None, list[dict]]:
                                                                    f"{_reason(exc)}"}]
 
 
+def load_config(path: Path) -> ValidationConfig:
+    """Read config.json. Every problem raises ValueError starting "config.json:"."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"config.json: not valid JSON ({exc})") from None
+    try:
+        if not isinstance(raw, dict):
+            raise ValueError("must hold a JSON object of settings")
+        if "as_of" not in raw:
+            raise ValueError("as_of is missing (the valuation date, YYYY-MM-DD)")
+        known = {f.name for f in fields(ValidationConfig)}
+        unknown = sorted(set(raw) - known)
+        if unknown:
+            raise ValueError(f"unknown settings {unknown}; known ones are {sorted(known)}")
+        try:
+            as_of = parse_date(raw["as_of"])
+        except ValueError:
+            raise ValueError(f"as_of {raw['as_of']!r} is not a YYYY-MM-DD date") from None
+        return ValidationConfig(**{**raw, "as_of": as_of})
+    except ValueError as exc:
+        raise ValueError(f"config.json: {exc}") from None
+
+
 COLUMNS = ["bond_id", "status", "trade_date", "settlement", "quote_type", "clean_mid", "accrued",
            "dirty_mid", "ytm", "ytw", "workout_date", "bid_yield", "ask_yield", "macaulay_duration",
            "modified_duration", "convexity", "dv01", "price_yield_elasticity", "z_spread",
@@ -230,12 +254,8 @@ COLUMNS = ["bond_id", "status", "trade_date", "settlement", "quote_type", "clean
 def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg_raw = json.loads((data_dir / "config.json").read_text(encoding="utf-8-sig"))
-    as_of = parse_date(cfg_raw["as_of"])
-    try:
-        vcfg = ValidationConfig(as_of=as_of, **{k: v for k, v in cfg_raw.items() if k != "as_of"})
-    except TypeError as exc:
-        raise ValueError(f"config.json: {exc}") from None
+    vcfg = load_config(data_dir / "config.json")
+    as_of = vcfg.as_of
 
     # Holidays are scoped to this run; the global calendar registry is never modified.
     universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))

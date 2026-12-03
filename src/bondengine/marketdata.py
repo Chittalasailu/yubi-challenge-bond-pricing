@@ -47,6 +47,29 @@ class ValidationConfig:
     max_relative_spread: float = 0.05  # (ask - bid) / mid on price quotes
     max_yield_spread: float = 0.005    # bid yield - ask yield on yield quotes (50 bp)
 
+    def __post_init__(self) -> None:
+        # Checked up front: a threshold given as text, or a band that is upside
+        # down, would otherwise fail deep inside quote validation or silently
+        # reject every quote in the book.
+        if not isinstance(self.as_of, date):
+            raise ValueError(f"as_of must be a date, got {self.as_of!r}")
+        s = self.max_staleness_days
+        if isinstance(s, bool) or not isinstance(s, int) or s < 0:
+            raise ValueError(f"max_staleness_days must be a whole number of days, 0 or more, got {s!r}")
+        for name in ("min_price", "max_price", "min_yield", "max_yield", "max_relative_spread",
+                     "max_yield_spread"):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError(f"{name} must be a number, got {v!r}")
+        if not 0 < self.min_price < self.max_price:
+            raise ValueError(f"price band needs 0 < min_price < max_price, "
+                             f"got [{self.min_price}, {self.max_price}]")
+        if not self.min_yield < self.max_yield:
+            raise ValueError(f"yield band needs min_yield < max_yield, got [{self.min_yield}, {self.max_yield}]")
+        for name in ("max_relative_spread", "max_yield_spread"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be above 0, got {getattr(self, name)!r}")
+
 
 @dataclass
 class QuoteCheck:

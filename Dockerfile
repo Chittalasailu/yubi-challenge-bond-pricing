@@ -1,6 +1,7 @@
-# Reproducible build: pinned base image, fully pinned dependency
-# set (--no-deps + pip check), deterministic Python hashing.
-FROM python:3.12.8-slim-bookworm
+# Reproducible build: base image pinned by digest (a tag can be rebuilt and
+# re-pushed), fully pinned and hash-checked dependency set (--require-hashes,
+# --no-deps, pip check), deterministic Python hashing.
+FROM python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -11,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-deps -r requirements.txt && pip check
+RUN pip install --no-deps --require-hashes -r requirements.txt && pip check
 
 COPY pyproject.toml README.md ./
 COPY src ./src

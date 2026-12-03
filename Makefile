@@ -22,5 +22,5 @@ serve: build              ## JSON pricing API on localhost:8080
 	docker run --rm -p 8080:8080 $(IMAGE) python -m bondengine serve --host 0.0.0.0 --port 8080
 
 local:                    ## no Docker: venv + pinned deps + tests + run
-	python3 -m venv .venv && .venv/bin/pip install --no-deps -r requirements.txt && \
+	python3 -m venv .venv && .venv/bin/pip install --no-deps --require-hashes -r requirements.txt && \
 	PYTHONPATH=src .venv/bin/python -m pytest && PYTHONPATH=src .venv/bin/python -m bondengine run

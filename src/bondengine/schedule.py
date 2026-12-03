@@ -120,6 +120,11 @@ def _grid_pos(grid: NotionalGrid, x: date) -> Fraction:
     return Fraction(-k) + Fraction(grid._days(g0, x), grid._days(g0, g1))
 
 
+def _too_long(issue: date, maturity: date, frequency: int) -> str:
+    return (f"schedule from issue {issue} to maturity {maturity} at frequency {frequency} has more than "
+            f"{_MAX_PERIODS} coupon periods (the limit is 120 years of monthly coupons)")
+
+
 def build_schedule(
     issue: date,
     maturity: date,
@@ -152,7 +157,7 @@ def build_schedule(
                 ends.append(d)
                 k += 1
                 if k > _MAX_PERIODS:
-                    raise ValueError("schedule too long")
+                    raise ValueError(_too_long(issue, maturity, frequency))
             ends.reverse()
             irregular = d != issue
             if irregular and stub is StubType.LONG_FRONT and len(ends) >= 2:
@@ -169,7 +174,7 @@ def build_schedule(
                 starts.append(d)
                 k += 1
                 if k > _MAX_PERIODS:
-                    raise ValueError("schedule too long")
+                    raise ValueError(_too_long(issue, maturity, frequency))
             irregular = d != maturity
             if irregular and stub is StubType.LONG_BACK and len(starts) >= 2:
                 starts.pop()
