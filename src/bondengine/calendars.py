@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from enum import Enum
 from pathlib import Path
+from typing import Mapping
 
 from .dates import parse_date
 
@@ -123,21 +124,41 @@ def register_calendar(cal: BusinessCalendar) -> None:
     _REGISTRY[cal.name.upper()] = cal
 
 
-def get_calendar(name: str) -> BusinessCalendar:
+HolidayMap = Mapping[str, frozenset[date]]
+
+
+def get_calendar(name: str, extra_holidays: HolidayMap | None = None) -> BusinessCalendar:
+    """Look up a calendar such as ``IN`` or ``IN+WEEKENDS``.
+
+    ``extra_holidays`` adds dated (movable) holidays per calendar name for this
+    lookup only. The registry is never modified, so two runs or two API
+    requests with different holiday files cannot affect each other.
+    """
     parts = [p.strip().upper() for p in str(name).split("+") if p.strip()]
     if not parts:
         raise ValueError("empty calendar name")
-    try:
-        cal = _REGISTRY[parts[0]]
-        for p in parts[1:]:
-            cal = cal.union(_REGISTRY[p])
-    except KeyError as exc:
-        raise ValueError(f"unknown calendar: {exc.args[0]!r}") from None
+    extra = extra_holidays or {}
+    cal: BusinessCalendar | None = None
+    for p in parts:
+        base = _REGISTRY.get(p)
+        if base is None:
+            raise ValueError(f"unknown calendar: {p!r}")
+        if extra.get(p):
+            base = BusinessCalendar(base.name, base.holidays | extra[p], base.weekend, base.annual_rules)
+        cal = base if cal is None else cal.union(base)
     return cal
 
 
-def extend_calendar(name: str, holidays: frozenset[date]) -> None:
-    """Add dated (movable) holidays to a registered calendar."""
-    base = get_calendar(name)
-    register_calendar(BusinessCalendar(base.name, base.holidays | holidays,
-                                       base.weekend, base.annual_rules))
+def load_market_holidays(data_dir: str | Path) -> dict[str, frozenset[date]]:
+    """Read every ``holidays_<CALENDAR>.csv`` in ``data_dir`` (e.g. holidays_IN.csv).
+
+    The batch run, the HTTP API and the ``price`` command all call this with
+    the same data folder, so they use the same business days.
+    """
+    folder = Path(data_dir)
+    if not folder.is_dir():
+        return {}
+    out: dict[str, frozenset[date]] = {}
+    for path in sorted(folder.glob("holidays_*.csv")):
+        out[path.stem[len("holidays_"):].upper()] = load_holidays_csv(path)
+    return out

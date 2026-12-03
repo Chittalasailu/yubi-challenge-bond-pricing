@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bisect
+import math
 from dataclasses import dataclass, fields
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -14,6 +15,11 @@ from .calendars import BDC, BusinessCalendar, get_calendar
 from .daycount import DayCount, year_fraction, year_fraction_float
 from .dates import parse_date
 from .schedule import VALID_FREQUENCIES, NotionalGrid, Period, StubType, build_schedule, grid_for
+
+# Settlement lags and record-date windows are a few business days in every
+# market. A larger value is a data error, and an unbounded one would walk the
+# calendar past year 9999.
+MAX_LAG_BUSINESS_DAYS = 30
 
 
 class YieldConvention(str, Enum):
@@ -35,6 +41,33 @@ def _dec(value: Any, name: str) -> Decimal:
     if not d.is_finite():
         raise ValueError(f"{name}: must be finite")
     return d
+
+
+def _int(value: Any, name: str) -> int:
+    """Whole number from a JSON int or digit string. Booleans and 2.7 are refused, not truncated."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name}: expected an integer, got a boolean")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        raise ValueError(f"{name}: expected an integer, got {value!r}")
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            raise ValueError(f"{name}: expected an integer, got {value!r}") from None
+    raise ValueError(f"{name}: expected an integer, got {type(value).__name__}")
+
+
+def _bool(value: Any, name: str) -> bool:
+    """JSON true/false, or the strings "true"/"false". "false" is never read as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise ValueError(f"{name}: expected true or false, got {value!r}")
 
 
 def _dated_pairs(raw: Any, name: str) -> tuple[tuple[date, Decimal], ...]:
@@ -95,8 +128,11 @@ class TermSheet:
             raise ValueError(f"{self.bond_id}: coupon rates must be decimals in [0, 1]")
         if self.frequency == 0 and any(r != 0 for r in rates):
             raise ValueError(f"{self.bond_id}: frequency 0 is reserved for zero-coupon bonds")
-        if self.settlement_lag < 0 or self.ex_coupon_days < 0:
-            raise ValueError(f"{self.bond_id}: lags must be non-negative")
+        for name in ("settlement_lag", "ex_coupon_days"):
+            lag = getattr(self, name)
+            if not 0 <= lag <= MAX_LAG_BUSINESS_DAYS:
+                raise ValueError(f"{self.bond_id}: {name} must be between 0 and "
+                                 f"{MAX_LAG_BUSINESS_DAYS} business days, got {lag}")
         if sum((p for _, p in self.amortization), Decimal(0)) >= 100:
             raise ValueError(f"{self.bond_id}: amortization must leave a final redemption")
         if any(p <= 0 for _, p in self.amortization):
@@ -121,7 +157,7 @@ class TermSheet:
         r["issue_date"] = parse_date(r["issue_date"])
         r["maturity_date"] = parse_date(r["maturity_date"])
         r["coupon_rate"] = _dec(r.get("coupon_rate", 0), "coupon_rate")
-        r["frequency"] = int(r["frequency"])
+        r["frequency"] = _int(r["frequency"], "frequency")
         r["day_count"] = DayCount.parse(r["day_count"])
         for k in ("face_value", "redemption"):
             if k in r:
@@ -135,10 +171,13 @@ class TermSheet:
             r["yield_convention"] = YieldConvention.parse(r["yield_convention"])
         for k in ("settlement_lag", "ex_coupon_days", "yield_frequency"):
             if k in r:
-                r[k] = int(r[k])
+                r[k] = _int(r[k], k)
         for k in ("eom", "adjust_final_accrual"):
             if k in r:
-                r[k] = bool(r[k])
+                r[k] = _bool(r[k], k)
+        for k in ("bond_id", "issuer", "currency", "calendar"):
+            if k in r and not isinstance(r[k], str):
+                raise ValueError(f"{k}: expected a string")
         for k in ("coupon_steps", "amortization", "call_schedule"):
             if k in r:
                 r[k] = _dated_pairs(r[k], k)

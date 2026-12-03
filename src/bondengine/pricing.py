@@ -13,7 +13,7 @@ always converges to it.
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 
 from .instrument import Bond, DiscountProfile
@@ -159,7 +159,9 @@ def yield_from_price(bond: Bond, settle: date, clean_price: float,
         raise PricingError(f"clean price must be a positive finite number, got {clean_price!r}")
     prof = bond.profile(settle, call_date)
     y, _ = solve_yield(prof.times, prof.amounts, prof.frequency, clean_price + prof.accrued)
-    return _result(bond, prof, y)
+    # Report the price the caller gave, not P(y) recomputed from the solved yield,
+    # which differs from it by solver noise (~1e-13 relative).
+    return replace(_result(bond, prof, y), clean=clean_price, dirty=clean_price + prof.accrued)
 
 
 def yield_to_worst(bond: Bond, settle: date, clean_price: float) -> PriceResult:

@@ -13,19 +13,23 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
+from fractions import Fraction
 from pathlib import Path
 
-from .calendars import extend_calendar, load_holidays_csv
+from .calendars import HolidayMap, get_calendar, load_market_holidays
 from .curve import ZeroCurve, load_curve_csv, z_spread
 from .dates import parse_date
 from .elasticity import (ElasticityEstimate, estimate_elasticity, shrink_to_pooled,
                          yield_elasticity_of_demand)
 from .instrument import Bond, TermSheet
-from .marketdata import QuoteCheck, ValidationConfig, load_quotes_csv, validate
+from .marketdata import QuoteCheck, ValidationConfig, exact_mid, load_quotes_csv, validate
 from .pricing import PriceResult, price_from_yield, price_to_worst, yield_from_price, yield_to_worst
 
 PAISA = Decimal("0.01")
 MIN_TRADES_PER_BOND = 20
+# Errors that bad input can raise. ArithmeticError covers OverflowError from
+# date arithmetic near year 9999 and float overflow in extreme inputs.
+INPUT_ERRORS = (ValueError, TypeError, KeyError, ArithmeticError)
 
 
 @dataclass
@@ -34,28 +38,47 @@ class Universe:
     errors: list[dict]
 
 
-def load_term_sheets(path: str | Path) -> Universe:
+def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Universe:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, list):
         raise ValueError("term_sheets.json must hold a JSON list")
     bonds: dict[str, Bond] = {}
     errors: list[dict] = []
     for i, item in enumerate(raw):
-        bid = item.get("bond_id", f"#{i}") if isinstance(item, dict) else f"#{i}"
+        bid = str(item.get("bond_id", f"#{i}")) if isinstance(item, dict) else f"#{i}"
         try:
             if not isinstance(item, dict):
                 raise ValueError("term sheet must be an object")
             if bid in bonds:
                 raise ValueError("duplicate bond_id")
-            bonds[bid] = Bond(TermSheet.from_dict(item))
-        except (ValueError, TypeError, KeyError) as exc:
-            errors.append({"bond_id": bid, "stage": "term_sheet", "reason": str(exc)})
+            ts = TermSheet.from_dict(item)
+            bonds[bid] = Bond(ts, get_calendar(ts.calendar, holidays))
+        except INPUT_ERRORS as exc:
+            errors.append({"bond_id": bid, "stage": "term_sheet", "reason": _reason(exc)})
     return Universe(bonds, errors)
 
 
-def settlement_amount(dirty_per_100: float, quantity: float) -> Decimal:
-    """Cash consideration rounded to the paisa, half-even."""
-    return (Decimal(repr(dirty_per_100)) * Decimal(repr(quantity)) / 100).quantize(PAISA, ROUND_HALF_EVEN)
+def _reason(exc: BaseException) -> str:
+    return str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
+
+
+def _exact(x: float | int | Decimal | Fraction) -> Fraction:
+    if isinstance(x, Fraction):
+        return x
+    if isinstance(x, float):
+        return Fraction(Decimal(repr(x)))   # the decimal the user wrote, not its binary expansion
+    return Fraction(x)
+
+
+def settlement_amount(dirty_per_100: float | Decimal | Fraction, quantity: float | Decimal | Fraction,
+                      outstanding_factor: Fraction = Fraction(1)) -> Decimal:
+    """Cash consideration, computed exactly and rounded once to the paisa (half-even).
+
+    ``dirty_per_100`` is per 100 of outstanding notional and ``quantity`` is
+    original face, so an amortised bond pays on quantity * outstanding_factor.
+    """
+    paise = _exact(dirty_per_100) * _exact(quantity) * outstanding_factor   # rupees * 100
+    return (Decimal(round(paise)) / 100).quantize(PAISA, ROUND_HALF_EVEN)   # round(Fraction) is half-even
 
 
 def _f(x: float | None) -> str:
@@ -93,27 +116,38 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond]) -> tuple[Elastici
 
 
 def _side_yield(bond: Bond, settle: date, qt: str, value: float | None) -> float | None:
+    """Yield of one side of the quote: to worst for callable bonds, to maturity otherwise."""
     if value is None:
         return None
     if qt == "YIELD":
         return value
-    return yield_from_price(bond, settle, value).yield_
+    solve = yield_to_worst if bond.ts.call_schedule else yield_from_price
+    return solve(bond, settle, value).yield_
 
 
 def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None) -> dict:
     q = chk.quote
     settle = bond.settlement_date(q.trade_date)
+    prof = bond.profile(settle)                      # maturity workout: exact accrued, outstanding
+    callable_ = bool(bond.ts.call_schedule)
     if q.quote_type == "CLEAN_PRICE":
+        clean_exact = exact_mid(q)                   # the quoted mid, exactly
         ytm: PriceResult = yield_from_price(bond, settle, chk.mid)
-        worst = yield_to_worst(bond, settle, chk.mid) if bond.ts.call_schedule else ytm
+        worst = yield_to_worst(bond, settle, chk.mid) if callable_ else ytm
     else:
-        ytm = price_from_yield(bond, settle, chk.mid)
-        worst = price_to_worst(bond, settle, chk.mid) if bond.ts.call_schedule else ytm
-    zs = z_spread(bond, curve, settle, worst.clean) if curve is not None else None
+        # A quoted yield on a callable bond is a yield to worst. The price is the
+        # lowest across workouts, and the YTM is the maturity yield at that price.
+        worst = price_to_worst(bond, settle, chk.mid) if callable_ else price_from_yield(bond, settle, chk.mid)
+        ytm = worst if worst.workout_date == prof.workout_date else yield_from_price(bond, settle, worst.clean)
+        clean_exact = _exact(worst.clean)
+    dirty_exact = clean_exact + prof.accrued_exact
+    clean = float(clean_exact)
+    zs = z_spread(bond, curve, settle, clean) if curve is not None else None
+    outstanding_factor = prof.outstanding / Fraction(bond.ts.face_value)
     return {
         "bond_id": bond.bond_id, "status": "OK", "trade_date": str(q.trade_date),
         "settlement": str(settle), "quote_type": q.quote_type,
-        "clean_mid": worst.clean, "accrued": worst.accrued, "dirty_mid": worst.dirty,
+        "clean_mid": clean, "accrued": float(prof.accrued_exact), "dirty_mid": float(dirty_exact),
         "ytm": ytm.yield_, "ytw": worst.yield_, "workout_date": str(worst.workout_date),
         "bid_yield": _side_yield(bond, settle, q.quote_type, q.bid),
         "ask_yield": _side_yield(bond, settle, q.quote_type, q.ask),
@@ -121,7 +155,8 @@ def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None) -> dict:
         "convexity": worst.convexity, "dv01": worst.dv01,
         "price_yield_elasticity": worst.yield_elasticity, "z_spread": zs,
         "ex_coupon": worst.ex_coupon, "convention": worst.convention,
-        "quantity": q.quantity, "settlement_amount": str(settlement_amount(worst.dirty, q.quantity)),
+        "quantity": q.quantity,
+        "settlement_amount": str(settlement_amount(dirty_exact, q.quantity, outstanding_factor)),
     }
 
 
@@ -137,12 +172,13 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_raw = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
     as_of = parse_date(cfg_raw["as_of"])
-    vcfg = ValidationConfig(as_of=as_of, **{k: v for k, v in cfg_raw.items() if k != "as_of"})
+    try:
+        vcfg = ValidationConfig(as_of=as_of, **{k: v for k, v in cfg_raw.items() if k != "as_of"})
+    except TypeError as exc:
+        raise ValueError(f"config.json: {exc}") from None
 
-    hol = data_dir / "holidays_IN.csv"
-    if hol.exists():
-        extend_calendar("IN", load_holidays_csv(hol))
-    universe = load_term_sheets(data_dir / "term_sheets.json")
+    # Holidays are scoped to this run; the global calendar registry is never modified.
+    universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))
     curve = load_curve_csv(data_dir / "curve.csv") if (data_dir / "curve.csv").exists() else None
     trades = data_dir / "trades.csv"
     pooled, per_bond = estimate_demand(trades, universe.bonds) if trades.exists() else (None, {})
@@ -159,8 +195,8 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
             continue
         try:
             row = price_quote(universe.bonds[ident], chk, curve)
-        except ValueError as exc:   # PricingError is a ValueError
-            rejections.append({"bond_id": ident, "stage": f"pricing row {chk.row}", "reason": str(exc)})
+        except INPUT_ERRORS as exc:   # one bad bond never stops the book
+            rejections.append({"bond_id": ident, "stage": f"pricing row {chk.row}", "reason": _reason(exc)})
             continue
         e_price = shrunk[ident][0] if ident in shrunk else (pooled.elasticity if pooled else None)
         if e_price is not None:

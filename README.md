@@ -17,7 +17,7 @@ Without Docker:
 .\run.ps1           # Windows
 ```
 
-`run.ps1` took 78 s end to end on the development laptop, which is a slow machine (see SUBMISSION §6). That covers the whole test suite, the sample book (under 1 s) and a 10,000-bond benchmark. The Docker image runs the same test suite as a build step, so the image only builds when every test passes. Results are written to `out/`.
+`run.ps1` took 78 s end to end on the development laptop, which is a slow machine (see SUBMISSION §6). That covers the whole test suite, the sample book (under 1 s) and a 10,000-bond benchmark. The Docker image runs the same test suite as a build step, so the image only builds when every test passes. Results are written to `out/` (with `make run`, the container's `out/` is mounted onto `./out`).
 
 Other targets: `make test`, `make stress` (3,000 random bonds per property), `make bench` (100k bonds), `make serve` (HTTP API on port 8080).
 
@@ -54,9 +54,9 @@ flowchart LR
     EL --> OUT
 ```
 
-1. **Term sheets** are parsed strictly: unknown fields, impossible dates, bad conventions and stray amortisation or call dates are rejected with a reason. A bad sheet never stops the rest of the book.
+1. **Term sheets** are parsed strictly: unknown fields, impossible dates, bad conventions, stray amortisation or call dates, non-integer frequencies, booleans given as anything but `true`/`false`, and settlement or ex-coupon lags above 30 business days are rejected with a reason. A bad sheet never stops the rest of the book: any error while loading or pricing one bond, including date overflow, becomes a row in `rejections.csv`.
 2. **Schedule.** Coupon dates are computed as `anchor ± k·months` from maturity (front stubs) or issue (back stubs). Payment dates are adjusted, and accrual dates stay unadjusted unless the term sheet asks otherwise.
-3. **Bond.** One `NotionalGrid` maps every date to a position measured in coupon periods. ICMA accrual and street-convention exponents both come from this map, so they cannot disagree. Discounting uses doubles. Money that changes hands (accrued interest, cash-flow reports, settlement amounts) uses exact `Fraction` arithmetic, rounded once with banker's rounding.
+3. **Bond.** One `NotionalGrid` maps every date to a position measured in coupon periods. ICMA accrual and street-convention exponents both come from this map, so they cannot disagree. Discounting uses doubles. Money that changes hands (accrued interest, cash-flow reports, settlement amounts) uses exact `Fraction` arithmetic, rounded once with banker's rounding. For a price quote the settlement amount is built from the quoted decimal mid plus the exact accrued, so no float enters it.
 4. **Profile.** For a settlement date the bond produces exponents, amounts per 100 of outstanding notional and the exact accrued interest. Ex-coupon and called scenarios only change this profile, and the numeric kernels stay the same.
 5. **Kernels.** `pricing.py` (scalar) and `batch.py` (vectorised) solve the same equation. The test suite checks they agree to 1e-12.
 
@@ -83,11 +83,11 @@ src/bondengine/
 `data/sample/` holds a hand-written book of 14 term sheets, two of them deliberately invalid. Every identifier and issuer is synthetic. `scripts/make_sample_data.py` regenerates the folder deterministically.
 
 * `term_sheets.json`: a list of term sheets. Required fields: `bond_id`, `issue_date`, `maturity_date`, `frequency`, `day_count`. Optional: `coupon_rate` (decimal string), `face_value`, `redemption`, `bdc`, `maturity_bdc`, `calendar`, `settlement_lag`, `ex_coupon_days`, `stub`, `eom`, `yield_convention`, `yield_frequency`, `adjust_final_accrual`, `coupon_steps`, `amortization`, `call_schedule` (each a list of `[date, value]`).
-* `quotes.csv`: `bond_id,trade_date,quote_type(CLEAN_PRICE|YIELD),bid,ask,quantity,source`
+* `quotes.csv`: `bond_id,trade_date,quote_type(CLEAN_PRICE|YIELD),bid,ask,quantity,source`. Prices are per 100 of outstanding notional and `quantity` is original face, so an amortised bond settles on `quantity × outstanding / face`. For callable bonds, a `YIELD` quote is read as a yield to worst, and `bid_yield`/`ask_yield` are yields to worst.
 * `curve.csv`: `kind(ZERO|PAR),tenor_years,rate,frequency`
 * `trades.csv`: `bond_id,price,quantity`
 * `config.json`: `as_of` plus the validation thresholds
-* `holidays_IN.csv`: optional dated holidays added to the `IN` calendar
+* `holidays_<CAL>.csv` (e.g. `holidays_IN.csv`): optional dated holidays added to that calendar for this run only. `run`, `price` and `serve` all read them from the same `--data` folder, so the batch and the API agree on business days.
 
 ## Outputs (`out/`)
 
@@ -96,23 +96,24 @@ src/bondengine/
 ## HTTP API
 
 ```bash
-python -m bondengine serve --port 8080
+python -m bondengine serve --port 8080 --data data/sample     # --data: where the holiday files are
 curl -s localhost:8080/v1/price -d '{"term_sheet": {"bond_id":"X","issue_date":"2024-03-15",
   "maturity_date":"2029-03-15","coupon_rate":"0.0785","frequency":1,"day_count":"ACT/ACT-SEBI",
   "calendar":"IN","yield_convention":"XIRR"}, "trade_date":"2026-12-01", "clean_price":99.5}'
 ```
 
-Send exactly one of `yield` or `clean_price`. Bad input returns HTTP 400 with the reason and never a guessed price. Callable bonds return the worst-case workout.
+Send exactly one of `yield` or `clean_price`, as a JSON number. The input and the computed result must sit inside the same sanity bands as quote validation (clean price 1–500, yield −10% to 200%). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Callable bonds return the worst-case workout.
 
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 115 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 149 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
-The suite has three kinds of test:
+The suite has four kinds of test:
 
 * **Reference values:** ISDA day-count examples, closed-form annuity prices, hand-computed XIRR and street prices, and t quantiles.
 * **Properties over random term sheets:** price-yield round trip to 1e-10, strictly decreasing and convex price, duration bounded by the last cash flow, finite-difference DV01, exact principal conservation, accrued-interest bounds, pull to par, and scalar-vs-vector parity.
 * **End to end:** sample-book expectations, byte determinism, an out-of-sample random book, and HTTP API behaviour under concurrent requests.
+* **Hardening (`tests/test_hardening.py`):** poisoned term sheets and date overflow become rejections instead of crashing the run, strict parsing, API sanity bands, the batch and the API agreeing on holidays, exact settlement amounts (including amortised bonds), and callable-bond yield columns.

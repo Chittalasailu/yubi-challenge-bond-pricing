@@ -2,8 +2,9 @@ IMAGE ?= yubi-bond-engine
 
 .PHONY: run build test bench stress serve local
 
-run: build                ## build the image (runs the test suite) and price the sample book
-	docker run --rm $(IMAGE)
+run: build                ## build the image (runs the test suite), price the sample book, results in ./out
+	mkdir -p out
+	docker run --rm --user "$$(id -u):$$(id -g)" -v "$(CURDIR)/out:/app/out" $(IMAGE)
 
 build:
 	docker build -t $(IMAGE) .

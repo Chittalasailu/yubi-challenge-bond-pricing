@@ -52,6 +52,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
 
 
 def _cmd_price(args: argparse.Namespace) -> int:
+    from .calendars import load_market_holidays
     from .server import handle_price
 
     payload = {"term_sheet": json.loads(Path(args.term_sheet).read_text(encoding="utf-8")),
@@ -60,14 +61,17 @@ def _cmd_price(args: argparse.Namespace) -> int:
         payload["yield"] = args.yld
     if args.price is not None:
         payload["clean_price"] = args.price
-    print(json.dumps(handle_price(payload), indent=2))
+    print(json.dumps(handle_price(payload, load_market_holidays(args.data)), indent=2))
     return 0
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    from .calendars import load_market_holidays
     from .server import make_server
 
-    srv = make_server(args.host, args.port)
+    holidays = load_market_holidays(args.data)
+    srv = make_server(args.host, args.port, holidays)
+    print(f"holiday files loaded from {args.data}: {sorted(holidays) or 'none'}")
     print(f"serving on http://{args.host}:{args.port}  (POST /v1/price, GET /healthz)")
     try:
         srv.serve_forever()
@@ -100,17 +104,19 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--yield", dest="yld", type=float)
     g.add_argument("--price", type=float)
+    p.add_argument("--data", default="data/sample", help="folder with holidays_<CAL>.csv files")
     p.set_defaults(fn=_cmd_price)
 
     s = sub.add_parser("serve", help="run the JSON pricing API")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8080)
+    s.add_argument("--data", default="data/sample", help="folder with holidays_<CAL>.csv files")
     s.set_defaults(fn=_cmd_serve)
 
     args = ap.parse_args(argv)
     try:
         return args.fn(args)
-    except ValueError as exc:
+    except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

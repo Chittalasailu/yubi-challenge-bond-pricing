@@ -4,26 +4,60 @@ POST /v1/price   {"term_sheet": {...}, "trade_date" | "settlement_date": "YYYY-M
                   "yield": 0.07  |  "clean_price": 99.5}
 GET  /healthz
 
-Every request is stateless and builds its own Bond, so handler threads share
-nothing mutable. Bad input returns 400 with a reason and never a guessed price.
+Every request is stateless and builds its own Bond. Handler threads share only
+read-only data (the holiday map) and thread-safe caches. Bad input returns 400
+with a reason and never a guessed price. Inputs and results outside the same
+sanity bands as quote validation are refused.
 """
 from __future__ import annotations
 
 import json
 import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
+from .calendars import HolidayMap, get_calendar
 from .dates import parse_date
 from .instrument import Bond, TermSheet
+from .marketdata import PRICE_BAND, YIELD_BAND
 from .pricing import price_from_yield, price_to_worst, yield_from_price, yield_to_worst
 
 MAX_BODY = 256 * 1024
 
 
-def handle_price(payload: dict) -> dict:
+# Errors caused by bad input: answered with 400. OverflowError (an
+# ArithmeticError) comes from date arithmetic near year 9999, RecursionError
+# from absurdly nested JSON.
+INPUT_ERRORS = (ValueError, TypeError, KeyError, ArithmeticError, RecursionError)
+
+
+def _number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{name} must be a number")
+    try:
+        x = float(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    if not math.isfinite(x):
+        raise ValueError(f"{name} must be finite")
+    return x
+
+
+def _in_band(x: float, band: tuple[float, float], what: str) -> None:
+    lo, hi = band
+    if not lo <= x <= hi:
+        raise ValueError(f"{what} {x!r} outside sanity band [{lo}, {hi}]")
+
+
+def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
+    """Price one bond. ``holidays`` is the same per-calendar holiday map the batch run uses."""
     if not isinstance(payload, dict):
         raise ValueError("body must be a JSON object")
-    bond = Bond(TermSheet.from_dict(payload.get("term_sheet") or {}))
+    raw_ts = payload.get("term_sheet")
+    if not isinstance(raw_ts, dict):
+        raise ValueError("term_sheet must be a JSON object")
+    ts = TermSheet.from_dict(raw_ts)
+    bond = Bond(ts, get_calendar(ts.calendar, holidays))
     if "settlement_date" in payload:
         settle = parse_date(payload["settlement_date"])
     elif "trade_date" in payload:
@@ -33,13 +67,17 @@ def handle_price(payload: dict) -> dict:
     has_y, has_p = "yield" in payload, "clean_price" in payload
     if has_y == has_p:
         raise ValueError("give exactly one of 'yield' or 'clean_price'")
-    value = float(payload["yield"] if has_y else payload["clean_price"])
-    if not math.isfinite(value):
-        raise ValueError("input must be finite")
+    callable_ = bool(bond.ts.call_schedule)
     if has_y:
-        res = price_to_worst(bond, settle, value) if bond.ts.call_schedule else price_from_yield(bond, settle, value)
+        value = _number(payload["yield"], "yield")
+        _in_band(value, YIELD_BAND, "yield")
+        res = price_to_worst(bond, settle, value) if callable_ else price_from_yield(bond, settle, value)
+        _in_band(res.clean, PRICE_BAND, "implied clean price")
     else:
-        res = yield_to_worst(bond, settle, value) if bond.ts.call_schedule else yield_from_price(bond, settle, value)
+        value = _number(payload["clean_price"], "clean_price")
+        _in_band(value, PRICE_BAND, "clean_price")
+        res = yield_to_worst(bond, settle, value) if callable_ else yield_from_price(bond, settle, value)
+        _in_band(res.yield_, YIELD_BAND, "implied yield")
     return res.as_dict()
 
 
@@ -73,13 +111,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             payload = json.loads(self.rfile.read(length))
-            self._send(200, handle_price(payload))
-        except (ValueError, TypeError, KeyError) as exc:
-            self._send(400, {"error": str(exc)})
+            body = handle_price(payload, getattr(self.server, "holidays", None))
+        except INPUT_ERRORS as exc:
+            msg = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
+            self._send(400, {"error": msg})
+            return
+        except Exception:  # noqa: BLE001 - a bug must still produce a response, not a dropped socket
+            self._send(500, {"error": "internal error"})
+            return
+        self._send(200, body)
 
     def log_message(self, fmt, *args) -> None:  # keep test output quiet
         pass
 
 
-def make_server(host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), Handler)
+def make_server(host: str = "127.0.0.1", port: int = 8080,
+                holidays: HolidayMap | None = None) -> ThreadingHTTPServer:
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.holidays = dict(holidays or {})   # read-only after start; shared by handler threads
+    return srv

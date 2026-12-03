@@ -55,13 +55,15 @@ class NotionalGrid:
     months: int
     eom: bool
     day_count: DayCount
+    maturity: date | None = None   # the bond's maturity (30E/360-ISDA); the anchor is the issue date for back stubs
 
     def date_at(self, k: int) -> date:
         return add_months(self.anchor, -k * self.months, self.eom)
 
     def _days(self, a: date, b: date) -> int:
         if self.day_count.is_thirty:
-            return day_count_days(self.day_count, a, b, maturity=self.anchor)
+            return day_count_days(self.day_count, a, b,
+                                  maturity=self.maturity if self.maturity is not None else self.anchor)
         return (b - a).days
 
     def locate(self, x: date) -> int:
@@ -195,4 +197,4 @@ def build_schedule(
 def grid_for(issue: date, maturity: date, months: int, stub: StubType, eom: bool,
              day_count: DayCount) -> NotionalGrid:
     anchor = maturity if stub.is_front else issue
-    return NotionalGrid(anchor, months, eom, day_count)
+    return NotionalGrid(anchor, months, eom, day_count, maturity)

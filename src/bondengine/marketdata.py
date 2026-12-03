@@ -10,11 +10,17 @@ import csv
 import math
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 
 from .dates import parse_date
 
 QUOTE_TYPES = ("CLEAN_PRICE", "YIELD")
+
+# Sanity bands shared by quote validation and the HTTP API, so both refuse the same inputs.
+PRICE_BAND = (1.0, 500.0)      # clean price per 100 face
+YIELD_BAND = (-0.10, 2.0)      # decimal yield
 
 
 @dataclass(frozen=True)
@@ -24,18 +30,20 @@ class Quote:
     quote_type: str
     bid: float | None
     ask: float | None
-    quantity: float = 0.0      # face amount traded / quoted
+    quantity: float = 0.0      # original face amount traded / quoted
     source: str = ""
+    bid_raw: str = ""          # the quoted text, kept so the mid can be formed exactly
+    ask_raw: str = ""
 
 
 @dataclass(frozen=True)
 class ValidationConfig:
     as_of: date
     max_staleness_days: int = 5
-    min_price: float = 1.0           # per 100 face
-    max_price: float = 500.0
-    min_yield: float = -0.10
-    max_yield: float = 2.0
+    min_price: float = PRICE_BAND[0]   # per 100 face
+    max_price: float = PRICE_BAND[1]
+    min_yield: float = YIELD_BAND[0]
+    max_yield: float = YIELD_BAND[1]
     max_relative_spread: float = 0.05  # (ask - bid) / mid on price quotes
 
 
@@ -68,7 +76,27 @@ def parse_quote_row(row: dict[str, str]) -> Quote:
         ask=_num(row.get("ask")),
         quantity=_num(row.get("quantity")) or 0.0,
         source=(row.get("source") or "").strip(),
+        bid_raw=(row.get("bid") or "").strip(),
+        ask_raw=(row.get("ask") or "").strip(),
     )
+
+
+def _exact_side(raw: str, value: float) -> Fraction:
+    try:
+        d = Decimal(raw)
+        if d.is_finite() and float(d) == value:
+            return Fraction(d)
+    except InvalidOperation:
+        pass
+    return Fraction(Decimal(repr(value)))
+
+
+def exact_mid(q: Quote) -> Fraction:
+    """Mid of the quoted sides as an exact rational: (98.0203 + 98.1600) / 2 = 98.09015 exactly."""
+    sides = [_exact_side(raw, v) for raw, v in ((q.bid_raw, q.bid), (q.ask_raw, q.ask)) if v is not None]
+    if not sides:
+        raise ValueError("no bid or ask")
+    return sum(sides, Fraction(0)) / len(sides)
 
 
 def load_quotes_csv(path: str | Path) -> list[QuoteCheck]:
