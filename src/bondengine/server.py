@@ -33,12 +33,10 @@ INPUT_ERRORS = (ValueError, TypeError, KeyError, ArithmeticError, RecursionError
 
 
 def _number(value: Any, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        raise ValueError(f"{name} must be a number")
-    try:
-        x = float(value)
-    except ValueError:
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    """A JSON number. Strings such as "0.08" and booleans are refused, not coerced."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a JSON number, got {type(value).__name__} {value!r}")
+    x = float(value)
     if not math.isfinite(x):
         raise ValueError(f"{name} must be finite")
     return x

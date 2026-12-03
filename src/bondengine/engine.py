@@ -45,14 +45,15 @@ def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Un
     bonds: dict[str, Bond] = {}
     errors: list[dict] = []
     for i, item in enumerate(raw):
-        bid = str(item.get("bond_id", f"#{i}")) if isinstance(item, dict) else f"#{i}"
+        # Same key quotes and trades use: surrounding spaces removed.
+        bid = str(item.get("bond_id", f"#{i}")).strip() if isinstance(item, dict) else f"#{i}"
         try:
             if not isinstance(item, dict):
                 raise ValueError("term sheet must be an object")
             if bid in bonds:
                 raise ValueError("duplicate bond_id")
             ts = TermSheet.from_dict(item)
-            bonds[bid] = Bond(ts, get_calendar(ts.calendar, holidays))
+            bonds[ts.bond_id] = Bond(ts, get_calendar(ts.calendar, holidays))
         except INPUT_ERRORS as exc:
             errors.append({"bond_id": bid, "stage": "term_sheet", "reason": _reason(exc)})
     return Universe(bonds, errors)

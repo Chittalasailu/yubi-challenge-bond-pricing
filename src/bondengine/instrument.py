@@ -187,6 +187,8 @@ class TermSheet:
         for k in ("bond_id", "issuer", "currency", "calendar"):
             if k in r and not isinstance(r[k], str):
                 raise ValueError(f"{k}: expected a string")
+            if k in r:
+                r[k] = r[k].strip()   # " X " must match quotes and trades for "X"
         for k in ("coupon_steps", "amortization", "call_schedule"):
             if k in r:
                 r[k] = _dated_pairs(r[k], k)
