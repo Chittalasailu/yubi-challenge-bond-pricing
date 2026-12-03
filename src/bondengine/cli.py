@@ -20,6 +20,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"== Pricing run (as of {s['as_of']}) ==")
     print(f"term sheets loaded {s['term_sheets_loaded']}, rejected {s['term_sheets_rejected']}; "
           f"quotes priced {s['quotes_priced']}, rejected {s['quotes_rejected']}; "
+          f"trade rows rejected {s['trade_rows_rejected']}; "
           f"curve pillars {s['curve_pillars']}; elapsed {elapsed:.2f} s")
     hdr = f"{'bond':<24}{'settle':>12}{'clean':>11}{'accrued':>10}{'YTM %':>9}{'YTW %':>9}" \
           f"{'ModDur':>8}{'DV01':>8}{'Z bp':>8}{'eD(y)':>8}"

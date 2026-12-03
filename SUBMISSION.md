@@ -33,7 +33,7 @@ Dirty price per 100 outstanding is P(y) = Σ Aᵢ(1+y/f)^(−tᵢ) with Aᵢ > 0
 * **Elasticity:** within-bond OLS, ln Q = aᵢ + ε ln P, with HC1 errors and t intervals, partially pooled across bonds (DerSimonian-Laird).
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Tested by 161 tests. The property tests draw random term sheets covering every convention, and each property was also run on 3,000 cases:
+Tested by 172 tests. The property tests draw random term sheets covering every convention, and each property was also run on 3,000 cases:
 * price↔yield round trip within 1e-10; price strictly decreasing and convex; Macaulay duration no longer than the last cash flow;
 * principal repaid equals face exactly; accrued interest within [0, coupon], or [−coupon, 0] when ex-coupon;
 * scalar and vector kernels agree (price 1e-12 relative); outputs byte-identical across runs;

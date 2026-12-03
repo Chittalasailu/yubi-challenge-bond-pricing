@@ -128,6 +128,11 @@ class TermSheet:
             raise ValueError(f"{self.bond_id}: coupon rates must be decimals in [0, 1]")
         if self.frequency == 0 and any(r != 0 for r in rates):
             raise ValueError(f"{self.bond_id}: frequency 0 is reserved for zero-coupon bonds")
+        stray_steps = [str(d) for d, _ in self.coupon_steps
+                       if not self.issue_date < d < self.maturity_date]
+        if stray_steps:
+            raise ValueError(f"{self.bond_id}: coupon_steps dates {stray_steps} must fall strictly between "
+                             f"issue {self.issue_date} and maturity {self.maturity_date}")
         for name in ("settlement_lag", "ex_coupon_days"):
             lag = getattr(self, name)
             if not 0 <= lag <= MAX_LAG_BUSINESS_DAYS:
@@ -156,8 +161,12 @@ class TermSheet:
         r = dict(raw)
         r["issue_date"] = parse_date(r["issue_date"])
         r["maturity_date"] = parse_date(r["maturity_date"])
-        r["coupon_rate"] = _dec(r.get("coupon_rate", 0), "coupon_rate")
         r["frequency"] = _int(r["frequency"], "frequency")
+        # A coupon bond with no rate is a data error, not a 0% bond. Only a
+        # zero-coupon bond (frequency 0) may leave coupon_rate out.
+        if "coupon_rate" not in r and r["frequency"] != 0:
+            raise ValueError(f"term sheet missing 'coupon_rate' (required when frequency is {r['frequency']})")
+        r["coupon_rate"] = _dec(r.get("coupon_rate", 0), "coupon_rate")
         r["day_count"] = DayCount.parse(r["day_count"])
         for k in ("face_value", "redemption"):
             if k in r:

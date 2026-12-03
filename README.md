@@ -54,7 +54,7 @@ flowchart LR
     EL --> OUT
 ```
 
-1. **Term sheets** are parsed strictly: unknown fields, impossible dates, bad conventions, stray amortisation or call dates, non-integer frequencies, booleans given as anything but `true`/`false`, and settlement or ex-coupon lags above 30 business days are rejected with a reason. A bad sheet never stops the rest of the book: any error while loading or pricing one bond, including date overflow, becomes a row in `rejections.csv`.
+1. **Term sheets** are parsed strictly: unknown fields, impossible dates, bad conventions, stray amortisation or call dates, coupon steps outside the bond's life, a missing `coupon_rate` on a coupon-paying bond, non-integer frequencies, booleans given as anything but `true`/`false`, and settlement or ex-coupon lags above 30 business days are rejected with a reason. A bad sheet never stops the rest of the book: any error while loading or pricing one bond, including date overflow, becomes a row in `rejections.csv`.
 2. **Schedule.** Coupon dates are computed as `anchor ± k·months` from maturity (front stubs) or issue (back stubs). Payment dates are adjusted, and accrual dates stay unadjusted unless the term sheet asks otherwise.
 3. **Bond.** One `NotionalGrid` maps every date to a position measured in coupon periods. ICMA accrual and street-convention exponents both come from this map, so they cannot disagree. Discounting uses doubles. Money that changes hands (accrued interest, cash-flow reports, settlement amounts) uses exact `Fraction` arithmetic, rounded once with banker's rounding. For a price quote the settlement amount is built from the quoted decimal mid plus the exact accrued, so no float enters it.
 4. **Profile.** For a settlement date the bond produces exponents, amounts per 100 of outstanding notional and the exact accrued interest. Ex-coupon and called scenarios only change this profile, and the numeric kernels stay the same.
@@ -82,7 +82,7 @@ src/bondengine/
 
 `data/sample/` holds a hand-written book of 14 term sheets, two of them deliberately invalid. Every identifier and issuer is synthetic. `scripts/make_sample_data.py` regenerates the folder deterministically.
 
-* `term_sheets.json`: a list of term sheets. Required fields: `bond_id`, `issue_date`, `maturity_date`, `frequency`, `day_count`. Optional: `coupon_rate` (decimal string), `face_value`, `redemption`, `bdc`, `maturity_bdc`, `calendar`, `settlement_lag`, `ex_coupon_days`, `stub`, `eom`, `yield_convention`, `yield_frequency`, `adjust_final_accrual`, `coupon_steps`, `amortization`, `call_schedule` (each a list of `[date, value]`).
+* `term_sheets.json`: a list of term sheets. Required fields: `bond_id`, `issue_date`, `maturity_date`, `frequency`, `day_count`, and `coupon_rate` (decimal string) unless `frequency` is 0. Optional: `face_value`, `redemption`, `bdc`, `maturity_bdc`, `calendar`, `settlement_lag`, `ex_coupon_days`, `stub`, `eom`, `yield_convention`, `yield_frequency`, `adjust_final_accrual`, `coupon_steps`, `amortization`, `call_schedule` (each a list of `[date, value]`).
 * `quotes.csv`: `bond_id,trade_date,quote_type(CLEAN_PRICE|YIELD),bid,ask,quantity,source`. Prices are per 100 of outstanding notional and `quantity` is original face, so an amortised bond settles on `quantity × outstanding / face`. For callable bonds, a `YIELD` quote is read as a yield to worst, and `bid_yield`/`ask_yield` are yields to worst.
 * `curve.csv`: `kind(ZERO|PAR),tenor_years,rate,frequency`
 * `trades.csv`: `bond_id,price,quantity`
@@ -91,7 +91,7 @@ src/bondengine/
 
 ## Outputs (`out/`)
 
-`pricing.csv` (one row per accepted quote), `rejections.csv`, `elasticity.json`, `summary.json`. The same inputs always produce byte-identical files: rows are sorted, there are no timestamps, and floats use round-trip formatting. A test checks this.
+`pricing.csv` (one row per accepted quote), `rejections.csv` (every rejected term sheet, quote and trade row, with its reason, ordered by bond, stage and row number), `elasticity.json`, `summary.json`. The same inputs always produce byte-identical files: rows are sorted, there are no timestamps, and floats use round-trip formatting. A test checks this.
 
 ## HTTP API
 
@@ -107,7 +107,7 @@ Send exactly one of `yield` or `clean_price`, as a JSON number. The input and th
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 161 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 172 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
@@ -118,3 +118,4 @@ The suite has four kinds of test:
 * **End to end:** sample-book expectations, byte determinism, an out-of-sample random book, and HTTP API behaviour under concurrent requests.
 * **Hardening (`tests/test_hardening.py`):** poisoned term sheets and date overflow become rejections instead of crashing the run, strict parsing, API sanity bands, the batch and the API agreeing on holidays, exact settlement amounts (including amortised bonds), and callable-bond yield columns.
 * **Settlement edges (`tests/test_settlement_edges.py`):** a coupon that a PRECEDING or MODIFIED_FOLLOWING adjustment pays on or before settlement goes to the seller (negative accrued, as when ex-coupon), wide yield quotes are rejected, and the API refuses a weekend or holiday `settlement_date`.
+* **Input strictness (`tests/test_input_strictness.py`):** a coupon bond without a `coupon_rate` and coupon steps outside the bond's life are rejected, bad trade prints become rows in `rejections.csv`, and rejections sort by row number.

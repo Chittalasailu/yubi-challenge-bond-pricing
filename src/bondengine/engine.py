@@ -87,17 +87,45 @@ def _f(x: float | None) -> str:
     return repr(round(x, 12))
 
 
+def _rejection_key(r: dict) -> tuple[str, str, int]:
+    """Sort by bond, then stage, then row number as a number ("quote row 9" before "quote row 10")."""
+    stage = r["stage"]
+    head, _, tail = stage.rpartition(" ")
+    if head and tail.isdigit():
+        return r["bond_id"], head, int(tail)
+    return r["bond_id"], stage, 0
+
+
+def _trade_row_problem(row: dict, bonds: dict[str, Bond]) -> tuple[str | None, float, float]:
+    """Return (reason, price, quantity); reason is None for a usable trade print."""
+    bid = (row.get("bond_id") or "").strip()
+    try:
+        p, q = float(row["price"]), float(row["quantity"])
+    except (KeyError, TypeError, ValueError):
+        return f"unparseable trade: price={row.get('price')!r} quantity={row.get('quantity')!r}", 0.0, 0.0
+    if not (math.isfinite(p) and math.isfinite(q)):
+        return "non-finite price/quantity", p, q
+    if p <= 0 or q <= 0:
+        return f"price and quantity must be positive (price={p}, quantity={q})", p, q
+    if bid not in bonds:
+        return f"unknown or rejected bond_id {bid!r}", p, q
+    return None, p, q
+
+
 def estimate_demand(trades_path: Path, bonds: dict[str, Bond]) -> tuple[ElasticityEstimate | None,
-                                                                         dict[str, ElasticityEstimate]]:
+                                                                         dict[str, ElasticityEstimate],
+                                                                         list[dict]]:
+    """Fit demand elasticity from trade prints. Each unusable row comes back as a rejection with a reason."""
     by_bond: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    rejections: list[dict] = []
     with open(trades_path, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
-            try:
-                p, q = float(row["price"]), float(row["quantity"])
-            except (KeyError, ValueError):
+        for i, row in enumerate(csv.DictReader(fh), start=2):   # row 1 is the header
+            reason, p, q = _trade_row_problem(row, bonds)
+            if reason is not None:
+                rejections.append({"bond_id": (row.get("bond_id") or "").strip(),
+                                   "stage": f"trades row {i}", "reason": reason})
                 continue
-            if row.get("bond_id") in bonds and p > 0 and q > 0 and math.isfinite(p) and math.isfinite(q):
-                by_bond[row["bond_id"]].append((p, q))
+            by_bond[row["bond_id"].strip()].append((p, q))
     per_bond: dict[str, ElasticityEstimate] = {}
     for bid, obs in sorted(by_bond.items()):
         if len(obs) >= MIN_TRADES_PER_BOND:
@@ -112,7 +140,7 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond]) -> tuple[Elastici
             pooled = estimate_elasticity([r[1] for r in rows], [r[2] for r in rows], [r[0] for r in rows])
         except ValueError:
             pooled = None
-    return pooled, per_bond
+    return pooled, per_bond, rejections
 
 
 def _side_yield(bond: Bond, settle: date, qt: str, value: float | None) -> float | None:
@@ -181,22 +209,24 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))
     curve = load_curve_csv(data_dir / "curve.csv") if (data_dir / "curve.csv").exists() else None
     trades = data_dir / "trades.csv"
-    pooled, per_bond = estimate_demand(trades, universe.bonds) if trades.exists() else (None, {})
+    pooled, per_bond, trade_rejections = (estimate_demand(trades, universe.bonds) if trades.exists()
+                                          else (None, {}, []))
     shrunk = shrink_to_pooled(per_bond, pooled) if pooled is not None else {}
 
-    rejections = list(universe.errors)
+    quote_rejections: list[dict] = []
     priced: list[dict] = []
     for chk in load_quotes_csv(data_dir / "quotes.csv"):
         validate(chk, set(universe.bonds), vcfg)
         ident = chk.quote.bond_id if chk.quote else ""
         if not chk.ok:
-            rejections.append({"bond_id": ident, "stage": f"quote row {chk.row}",
-                               "reason": "; ".join(chk.reasons)})
+            quote_rejections.append({"bond_id": ident, "stage": f"quote row {chk.row}",
+                                     "reason": "; ".join(chk.reasons)})
             continue
         try:
             row = price_quote(universe.bonds[ident], chk, curve)
         except INPUT_ERRORS as exc:   # one bad bond never stops the book
-            rejections.append({"bond_id": ident, "stage": f"pricing row {chk.row}", "reason": _reason(exc)})
+            quote_rejections.append({"bond_id": ident, "stage": f"pricing row {chk.row}",
+                                     "reason": _reason(exc)})
             continue
         e_price = shrunk[ident][0] if ident in shrunk else (pooled.elasticity if pooled else None)
         if e_price is not None:
@@ -205,7 +235,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         priced.append(row)
 
     priced.sort(key=lambda r: (r["bond_id"], r["trade_date"]))
-    rejections.sort(key=lambda r: (r["bond_id"], r["stage"]))
+    rejections = sorted(universe.errors + quote_rejections + trade_rejections, key=_rejection_key)
     with open(out_dir / "pricing.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(COLUMNS)
@@ -225,7 +255,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     summary = {
         "as_of": str(as_of), "term_sheets_loaded": len(universe.bonds),
         "term_sheets_rejected": len(universe.errors), "quotes_priced": len(priced),
-        "quotes_rejected": len(rejections) - len(universe.errors),
+        "quotes_rejected": len(quote_rejections), "trade_rows_rejected": len(trade_rejections),
         "curve_pillars": 0 if curve is None else int(curve.times.size - 1),
         "pooled_demand_elasticity": None if pooled is None else round(pooled.elasticity, 6),
     }
