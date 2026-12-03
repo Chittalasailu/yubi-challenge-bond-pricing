@@ -82,7 +82,8 @@ CURVE = [("ZERO", 0.25, 0.0560, 0), ("ZERO", 0.5, 0.0570, 0), ("ZERO", 1, 0.0585
          ("PAR", 10, 0.0650, 2), ("PAR", 15, 0.0670, 2), ("PAR", 20, 0.0680, 2), ("PAR", 30, 0.0690, 2)]
 
 CONFIG = {"as_of": str(AS_OF), "max_staleness_days": 5, "min_price": 1.0, "max_price": 500.0,
-          "min_yield": -0.10, "max_yield": 2.0, "max_relative_spread": 0.05}
+          "min_yield": -0.10, "max_yield": 2.0, "max_relative_spread": 0.05,
+          "max_yield_spread": 0.005}
 
 
 def main() -> None:

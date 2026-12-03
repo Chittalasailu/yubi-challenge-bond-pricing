@@ -45,6 +45,7 @@ class ValidationConfig:
     min_yield: float = YIELD_BAND[0]
     max_yield: float = YIELD_BAND[1]
     max_relative_spread: float = 0.05  # (ask - bid) / mid on price quotes
+    max_yield_spread: float = 0.005    # bid yield - ask yield on yield quotes (50 bp)
 
 
 @dataclass
@@ -146,6 +147,9 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
         mid = 0.5 * (q.bid + q.ask)
         if is_price and mid > 0 and (q.ask - q.bid) / mid > cfg.max_relative_spread:
             r.append(f"bid/ask spread {(q.ask - q.bid) / mid:.2%} too wide")
+        if not is_price and q.bid - q.ask > cfg.max_yield_spread:
+            r.append(f"bid/ask yield spread {(q.bid - q.ask) * 1e4:.1f} bp too wide "
+                     f"(max {cfg.max_yield_spread * 1e4:.1f} bp)")
     else:
         mid = sides[0]
         check.warnings.append("one-sided quote: mid taken from the available side")

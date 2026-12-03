@@ -355,6 +355,17 @@ class Bond:
         return i
 
     def _is_ex(self, i: int, settle: date) -> bool:
+        """True if period i's payment goes to the seller.
+
+        That happens inside the record-date window, and also when a PRECEDING
+        or MODIFIED_FOLLOWING adjustment moves the payment to a date on or
+        before settlement while the accrual period is still running (a coupon
+        due Sunday 31st is paid Friday 29th; a buyer settling on the 29th
+        does not receive it). Accrued interest then goes negative, as in an
+        ex-coupon trade.
+        """
+        if settle >= self._pay[i]:
+            return True
         ex_date = self._ex_dates[i]
         return ex_date is not None and settle >= ex_date
 
@@ -380,7 +391,8 @@ class Bond:
         first = i + 1 if ex else i
         n = len(self._ends)
         if first >= n:
-            raise ValueError(f"{self.bond_id}: settlement in final ex-coupon window, no buyer cash flows")
+            raise ValueError(f"{self.bond_id}: final payment is ex-coupon or already paid at settlement "
+                             f"{settle}; no buyer cash flows")
         last = n - 1
         call_px = None
         if call_date is not None:

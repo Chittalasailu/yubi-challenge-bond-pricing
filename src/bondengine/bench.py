@@ -36,7 +36,7 @@ def run_benchmark(n_bonds: int = 20_000, seed: int = 7, as_of: date = date(2026,
             profs.append(b.profile(b.settlement_date(as_of)))
             kept.append(b)
         except ValueError:
-            pass  # e.g. settlement inside a final ex-coupon window
+            pass  # e.g. final payment ex-coupon or already paid at settlement
     t_prof = time.perf_counter() - t0
 
     rng = np.random.default_rng(seed + 1)

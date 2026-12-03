@@ -5,5 +5,6 @@
   "max_price": 500.0,
   "min_yield": -0.1,
   "max_yield": 2.0,
-  "max_relative_spread": 0.05
+  "max_relative_spread": 0.05,
+  "max_yield_spread": 0.005
 }

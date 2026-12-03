@@ -86,7 +86,7 @@ src/bondengine/
 * `quotes.csv`: `bond_id,trade_date,quote_type(CLEAN_PRICE|YIELD),bid,ask,quantity,source`. Prices are per 100 of outstanding notional and `quantity` is original face, so an amortised bond settles on `quantity × outstanding / face`. For callable bonds, a `YIELD` quote is read as a yield to worst, and `bid_yield`/`ask_yield` are yields to worst.
 * `curve.csv`: `kind(ZERO|PAR),tenor_years,rate,frequency`
 * `trades.csv`: `bond_id,price,quantity`
-* `config.json`: `as_of` plus the validation thresholds
+* `config.json`: `as_of` plus the validation thresholds (price band, yield band, staleness, `max_relative_spread` for price quotes, `max_yield_spread` for yield quotes)
 * `holidays_<CAL>.csv` (e.g. `holidays_IN.csv`): optional dated holidays added to that calendar for this run only. `run`, `price` and `serve` all read them from the same `--data` folder, so the batch and the API agree on business days.
 
 ## Outputs (`out/`)
@@ -102,12 +102,12 @@ curl -s localhost:8080/v1/price -d '{"term_sheet": {"bond_id":"X","issue_date":"
   "calendar":"IN","yield_convention":"XIRR"}, "trade_date":"2026-12-01", "clean_price":99.5}'
 ```
 
-Send exactly one of `yield` or `clean_price`, as a JSON number. The input and the computed result must sit inside the same sanity bands as quote validation (clean price 1–500, yield −10% to 200%). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Callable bonds return the worst-case workout.
+Send exactly one of `yield` or `clean_price`, as a JSON number. The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Callable bonds return the worst-case workout.
 
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 149 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 161 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
@@ -117,3 +117,4 @@ The suite has four kinds of test:
 * **Properties over random term sheets:** price-yield round trip to 1e-10, strictly decreasing and convex price, duration bounded by the last cash flow, finite-difference DV01, exact principal conservation, accrued-interest bounds, pull to par, and scalar-vs-vector parity.
 * **End to end:** sample-book expectations, byte determinism, an out-of-sample random book, and HTTP API behaviour under concurrent requests.
 * **Hardening (`tests/test_hardening.py`):** poisoned term sheets and date overflow become rejections instead of crashing the run, strict parsing, API sanity bands, the batch and the API agreeing on holidays, exact settlement amounts (including amortised bonds), and callable-bond yield columns.
+* **Settlement edges (`tests/test_settlement_edges.py`):** a coupon that a PRECEDING or MODIFIED_FOLLOWING adjustment pays on or before settlement goes to the seller (negative accrued, as when ex-coupon), wide yield quotes are rejected, and the API refuses a weekend or holiday `settlement_date`.

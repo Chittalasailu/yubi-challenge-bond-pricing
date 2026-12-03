@@ -33,14 +33,14 @@ Dirty price per 100 outstanding is P(y) = Σ Aᵢ(1+y/f)^(−tᵢ) with Aᵢ > 0
 * **Elasticity:** within-bond OLS, ln Q = aᵢ + ε ln P, with HC1 errors and t intervals, partially pooled across bonds (DerSimonian-Laird).
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Tested by 149 tests. The property tests draw random term sheets covering every convention, and each property was also run on 3,000 cases:
+Tested by 161 tests. The property tests draw random term sheets covering every convention, and each property was also run on 3,000 cases:
 * price↔yield round trip within 1e-10; price strictly decreasing and convex; Macaulay duration no longer than the last cash flow;
 * principal repaid equals face exactly; accrued interest within [0, coupon], or [−coupon, 0] when ex-coupon;
 * scalar and vector kernels agree (price 1e-12 relative); outputs byte-identical across runs;
 * curve reprices inputs to 1e-13; Z-spread recovers an injected spread to 1e-12;
-* 95% elasticity intervals cover the truth in 94.0% of 4,000 simulations.
+* 95% elasticity intervals cover the truth in 93.9% of 4,000 simulations.
 
-Edge cases: leap-day EOM maturities, all stub types, SEBI holiday maturity, ex-coupon windows, amortisation with calls, yields from −2% to 500%, NaN/∞/negative inputs, out-of-life settlement, poisoned term sheets, and 40 concurrent API calls on stateless handlers.
+Edge cases: leap-day EOM maturities, all stub types, SEBI holiday maturity, ex-coupon windows and early-paid coupons, amortisation with calls, yields from −2% to 500%, NaN/∞/negative inputs, out-of-life settlement, poisoned term sheets, and 40 concurrent API calls on stateless handlers.
 
 ## 6. Empirical Benchmarks
 Setup: Windows 11 laptop, Python 3.12.1, NumPy 2.5.2, one thread. The machine is slow (`sum(range(10⁷))` takes 1.8 s against about 0.2 s on a typical desktop). The book is 20,000 seeded random bonds with 66.5 cash flows on average, mixing all conventions.

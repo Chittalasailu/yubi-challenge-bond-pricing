@@ -6,8 +6,9 @@ GET  /healthz
 
 Every request is stateless and builds its own Bond. Handler threads share only
 read-only data (the holiday map) and thread-safe caches. Bad input returns 400
-with a reason and never a guessed price. Inputs and results outside the same
-sanity bands as quote validation are refused.
+with a reason and never a guessed price. A settlement_date must be a business
+day in the bond's calendar. Inputs and results outside the default sanity
+bands of quote validation (PRICE_BAND, YIELD_BAND) are refused.
 """
 from __future__ import annotations
 
@@ -60,6 +61,8 @@ def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
     bond = Bond(ts, get_calendar(ts.calendar, holidays))
     if "settlement_date" in payload:
         settle = parse_date(payload["settlement_date"])
+        if not bond.calendar.is_business_day(settle):
+            raise ValueError(f"settlement_date {settle} is not a business day in calendar {bond.calendar.name!r}")
     elif "trade_date" in payload:
         settle = bond.settlement_date(parse_date(payload["trade_date"]))
     else:

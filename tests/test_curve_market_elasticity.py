@@ -122,12 +122,14 @@ def test_fixed_effects_remove_level_confounding():
 def test_confidence_interval_coverage_is_nominal():
     rng = np.random.default_rng(3)
     hits = 0
-    reps = 400
+    reps = 4000                      # the figure quoted in SUBMISSION §5 (93.9%)
     for _ in range(reps):
         p, q, _ = _simulate(rng, -4.0, 60)
         est = estimate_elasticity(p, q)
         hits += est.ci_low <= -4.0 <= est.ci_high
-    assert 0.91 <= hits / reps <= 0.985
+    # Binomial SE at 4,000 draws is 0.34 pp. HC1 with 60 points under-covers
+    # slightly, so the band is asymmetric around the nominal 95%.
+    assert 0.93 <= hits / reps <= 0.97
 
 
 @pytest.mark.parametrize("dof,expected", [(5, 2.570582), (10, 2.228139), (30, 2.042272), (120, 1.979930)])
