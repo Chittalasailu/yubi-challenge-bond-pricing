@@ -85,7 +85,8 @@ def settlement_amount(dirty_per_100: float | Decimal | Fraction, quantity: float
 def _f(x: float | None) -> str:
     if x is None or (isinstance(x, float) and not math.isfinite(x)):
         return ""
-    return repr(round(x, 12))
+    # float() first: NumPy 2 scalars repr as "np.float64(...)", which no CSV reader parses as a number.
+    return repr(round(float(x), 12))
 
 
 def _rejection_key(r: dict) -> tuple[str, str, int]:

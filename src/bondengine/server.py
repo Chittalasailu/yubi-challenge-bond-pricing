@@ -22,7 +22,7 @@ from typing import Any
 from .calendars import HolidayMap, get_calendar
 from .dates import parse_date
 from .instrument import Bond, TermSheet
-from .marketdata import PRICE_BAND, YIELD_BAND
+from .marketdata import PRICE_BAND, YIELD_BAND, yield_hint
 from .pricing import price_from_yield, price_to_worst, yield_from_price, yield_to_worst
 
 MAX_BODY = 256 * 1024
@@ -45,10 +45,10 @@ def _number(value: Any, name: str) -> float:
     return x
 
 
-def _in_band(x: float, band: tuple[float, float], what: str) -> None:
+def _in_band(x: float, band: tuple[float, float], what: str, hint: str = "") -> None:
     lo, hi = band
     if not lo <= x <= hi:
-        raise ValueError(f"{what} {x!r} outside sanity band [{lo}, {hi}]")
+        raise ValueError(f"{what} {x!r} outside sanity band [{lo}, {hi}]{hint}")
 
 
 def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
@@ -74,7 +74,7 @@ def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
     callable_ = bool(bond.ts.call_schedule)
     if has_y:
         value = _number(payload["yield"], "yield")
-        _in_band(value, YIELD_BAND, "yield")
+        _in_band(value, YIELD_BAND, "yield", yield_hint(value, YIELD_BAND[1]))
         res = price_to_worst(bond, settle, value) if callable_ else price_from_yield(bond, settle, value)
         _in_band(res.clean, PRICE_BAND, "implied clean price")
     else:
@@ -120,8 +120,11 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if length <= 0 or length > MAX_BODY:
-            self._send(413 if length > MAX_BODY else 400, {"error": "missing or oversized body"})
+        if length > MAX_BODY:
+            self._send(413, {"error": f"request body of {length} bytes is over the {MAX_BODY}-byte limit"})
+            return
+        if length <= 0:
+            self._send(400, {"error": "send a JSON body with a positive Content-Length header"})
             return
         try:
             raw = self.rfile.read(length)

@@ -1,0 +1,27 @@
+# The README's one command on a clean Linux machine: docker build (which runs
+# the full test suite inside the image), then price the sample book and run
+# the benchmark in the container. Fails if any step fails or takes too long.
+name: make run
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  make-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: make run (docker build + tests + sample book + benchmark)
+        run: |
+          start=$(date +%s)
+          make run
+          echo "make run took $(( $(date +%s) - start )) s"
+
+      - name: Check the outputs
+        run: |
+          ls -l out
+          test -s out/pricing.csv && test -s out/rejections.csv
+          cat out/summary.json

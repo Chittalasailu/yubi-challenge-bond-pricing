@@ -61,21 +61,36 @@ class QuoteCheck:
         return not self.reasons and self.mid is not None
 
 
-def _num(raw: str | None) -> float | None:
+def yield_hint(y: float, hi: float) -> str:
+    """A hint for the commonest yield mistake: 8 sent for 8%."""
+    return " (yields are decimals: 0.08 means 8%)" if hi < y <= 100 else ""
+
+
+def _num(raw: str | None, name: str) -> float | None:
     if raw is None or str(raw).strip() == "":
         return None
-    return float(raw)
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} {raw.strip()!r} is not a number") from None
+
+
+def _trade_date(raw: str | None):
+    try:
+        return parse_date(raw or "")
+    except ValueError:
+        raise ValueError(f"trade_date {(raw or '').strip()!r} is not a YYYY-MM-DD date") from None
 
 
 def parse_quote_row(row: dict[str, str]) -> Quote:
     qt = (row.get("quote_type") or "CLEAN_PRICE").strip().upper()
     return Quote(
         bond_id=(row.get("bond_id") or "").strip(),
-        trade_date=parse_date(row.get("trade_date") or ""),
+        trade_date=_trade_date(row.get("trade_date")),
         quote_type=qt,
-        bid=_num(row.get("bid")),
-        ask=_num(row.get("ask")),
-        quantity=_num(row.get("quantity")) or 0.0,
+        bid=_num(row.get("bid"), "bid"),
+        ask=_num(row.get("ask"), "ask"),
+        quantity=_num(row.get("quantity"), "quantity") or 0.0,
         source=(row.get("source") or "").strip(),
         bid_raw=(row.get("bid") or "").strip(),
         ask_raw=(row.get("ask") or "").strip(),
@@ -128,18 +143,21 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
     if q.quantity < 0 or not math.isfinite(q.quantity):
         r.append("quantity must be a non-negative number")
 
-    sides = [s for s in (q.bid, q.ask) if s is not None]
+    named = [(n, s) for n, s in (("bid", q.bid), ("ask", q.ask)) if s is not None]
+    sides = [s for _, s in named]
     if not sides:
         r.append("no bid or ask")
         return check
-    if any(not math.isfinite(s) for s in sides):
-        r.append("non-finite price/yield")
+    not_finite = [n for n, s in named if not math.isfinite(s)]
+    if not_finite:
+        r.append(f"{' and '.join(not_finite)} is not a finite number")
         return check
     is_price = q.quote_type == "CLEAN_PRICE"
     lo, hi = (cfg.min_price, cfg.max_price) if is_price else (cfg.min_yield, cfg.max_yield)
-    for s in sides:
+    for n, s in named:
         if not lo <= s <= hi:
-            r.append(f"value {s} outside sanity band [{lo}, {hi}]")
+            r.append(f"{n} {'price' if is_price else 'yield'} {s} outside sanity band [{lo}, {hi}]"
+                     + ("" if is_price else yield_hint(s, hi)))
     if q.bid is not None and q.ask is not None:
         crossed = q.bid > q.ask if is_price else q.bid < q.ask   # bid yield sits above ask yield
         if crossed:

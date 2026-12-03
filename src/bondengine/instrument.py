@@ -114,36 +114,40 @@ class TermSheet:
         if not self.bond_id:
             raise ValueError("bond_id is required")
         if self.maturity_date <= self.issue_date:
-            raise ValueError(f"{self.bond_id}: maturity must be after issue")
+            raise ValueError(f"maturity {self.maturity_date} must be after issue {self.issue_date}")
         if self.frequency not in VALID_FREQUENCIES:
-            raise ValueError(f"{self.bond_id}: unsupported frequency {self.frequency}")
+            raise ValueError(f"unsupported frequency {self.frequency}; use one of {list(VALID_FREQUENCIES)}")
         if self.yield_frequency not in VALID_FREQUENCIES:
-            raise ValueError(f"{self.bond_id}: unsupported yield_frequency {self.yield_frequency}")
+            raise ValueError(f"unsupported yield_frequency {self.yield_frequency}; "
+                             f"use one of {list(VALID_FREQUENCIES)}")
         if self.face_value <= 0:
-            raise ValueError(f"{self.bond_id}: face_value must be positive")
+            raise ValueError(f"face_value {self.face_value} must be positive")
         if self.redemption <= 0:
-            raise ValueError(f"{self.bond_id}: redemption must be positive")
+            raise ValueError(f"redemption {self.redemption} must be positive")
         rates = [self.coupon_rate] + [r for _, r in self.coupon_steps]
         if any(r < 0 or r > 1 for r in rates):
-            raise ValueError(f"{self.bond_id}: coupon rates must be decimals in [0, 1]")
+            raise ValueError(f"coupon rates must be decimals in [0, 1] (0.0785 means 7.85%), "
+                             f"got {[str(r) for r in rates]}")
         if self.frequency == 0 and any(r != 0 for r in rates):
-            raise ValueError(f"{self.bond_id}: frequency 0 is reserved for zero-coupon bonds")
+            raise ValueError("frequency 0 is reserved for zero-coupon bonds, but the coupon rate is not 0")
         stray_steps = [str(d) for d, _ in self.coupon_steps
                        if not self.issue_date < d < self.maturity_date]
         if stray_steps:
-            raise ValueError(f"{self.bond_id}: coupon_steps dates {stray_steps} must fall strictly between "
+            raise ValueError(f"coupon_steps dates {stray_steps} must fall strictly between "
                              f"issue {self.issue_date} and maturity {self.maturity_date}")
         for name in ("settlement_lag", "ex_coupon_days"):
             lag = getattr(self, name)
             if not 0 <= lag <= MAX_LAG_BUSINESS_DAYS:
-                raise ValueError(f"{self.bond_id}: {name} must be between 0 and "
+                raise ValueError(f"{name} must be between 0 and "
                                  f"{MAX_LAG_BUSINESS_DAYS} business days, got {lag}")
-        if sum((p for _, p in self.amortization), Decimal(0)) >= 100:
-            raise ValueError(f"{self.bond_id}: amortization must leave a final redemption")
+        amortised = sum((p for _, p in self.amortization), Decimal(0))
+        if amortised >= 100:
+            raise ValueError(f"amortization totals {amortised}% of face; it must stay below 100% "
+                             f"to leave a final redemption")
         if any(p <= 0 for _, p in self.amortization):
-            raise ValueError(f"{self.bond_id}: amortization amounts must be positive")
+            raise ValueError("amortization amounts must be positive")
         if any(p <= 0 for _, p in self.call_schedule):
-            raise ValueError(f"{self.bond_id}: call prices must be positive")
+            raise ValueError("call prices must be positive")
 
     @property
     def effective_yield_frequency(self) -> int:
@@ -275,7 +279,7 @@ class Bond:
         amort = {d: Fraction(p) / 100 * face for d, p in ts.amortization}
         stray = sorted(set(amort) - set(self._ends[:-1]))
         if stray:
-            raise ValueError(f"{ts.bond_id}: amortization dates {stray} are not coupon dates before maturity")
+            raise ValueError(f"amortization dates {[str(d) for d in stray]} are not coupon dates before maturity")
         zero = Fraction(0)
         notionals, principals = [], []
         outstanding = face
@@ -322,7 +326,7 @@ class Bond:
         for d, px in ts.call_schedule:
             i = ends.get(d)
             if i is None or i == last:
-                raise ValueError(f"{ts.bond_id}: call date {d} must be a coupon date before maturity")
+                raise ValueError(f"call date {d} must be a coupon date before maturity")
             self._call_index.append((d, i, Fraction(px) / 100))
 
     @property
@@ -359,10 +363,11 @@ class Bond:
 
     def _period_index(self, settle: date) -> int:
         if settle < self.ts.issue_date:
-            raise ValueError(f"{self.bond_id}: settlement {settle} precedes issue {self.ts.issue_date}")
+            raise ValueError(f"settlement {settle} precedes issue {self.ts.issue_date}")
         i = bisect.bisect_right(self._ends, settle)
         if i >= len(self._ends):
-            raise ValueError(f"{self.bond_id}: settlement {settle} is on or after final accrual end")
+            raise ValueError(f"settlement {settle} is on or after the final accrual end {self._ends[-1]} "
+                             f"(maturity {self.ts.maturity_date}): the bond has no cash flows left")
         return i
 
     def _is_ex(self, i: int, settle: date) -> bool:
@@ -402,14 +407,14 @@ class Bond:
         first = i + 1 if ex else i
         n = len(self._ends)
         if first >= n:
-            raise ValueError(f"{self.bond_id}: final payment is ex-coupon or already paid at settlement "
+            raise ValueError(f"final payment is ex-coupon or already paid at settlement "
                              f"{settle}; no buyer cash flows")
         last = n - 1
         call_px = None
         if call_date is not None:
             match = [(j, px) for d, j, px in self._call_index if d == call_date]
             if not match or match[0][0] < first:
-                raise ValueError(f"{self.bond_id}: {call_date} is not an available call date")
+                raise ValueError(f"{call_date} is not an available call date")
             last, call_px = match[0]
         outstanding = self._notional[first]
         scale = Fraction(100) / outstanding

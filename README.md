@@ -4,6 +4,8 @@ A deterministic fixed-income pricing engine. It reads term sheets and market quo
 
 ## Run it (one command)
 
+Prerequisites: Docker and GNU make for `make run`. The no-Docker scripts need Python 3.12 or 3.13 (the NumPy 2.5.2 pin has no wheels for older Pythons); `run.sh` uses whatever `python3` is on the path.
+
 ```bash
 make run            # docker build (runs the full test suite) + price the sample book + benchmark
 ```
@@ -17,9 +19,11 @@ Without Docker:
 .\run.ps1           # Windows
 ```
 
-`run.ps1` took 78 s end to end on the development laptop, which is a slow machine (see SUBMISSION §6). That covers the whole test suite, the sample book (under 1 s) and a 10,000-bond benchmark. The Docker image runs the same test suite as a build step, so the image only builds when every test passes. Results are written to `out/` (with `make run`, the container's `out/` is mounted onto `./out`).
+On the development laptop, a slow machine (see SUBMISSION §6), a fresh clone ran the test suite in 40 s and the default run in 52 s: the sample book takes under 1 s, and generating the 10,000 random bonds for the benchmark takes about 40 s. The Docker image runs the same test suite as a build step, so the image only builds when every test passes. Results are written to `out/` (with `make run`, the container's `out/` is mounted onto `./out`).
 
-Other targets: `make test`, `make stress` (3,000 random bonds per property), `make bench` (100k bonds), `make serve` (HTTP API on port 8080).
+Other targets: `make test`, `make stress` (3,000 random bonds per property), `make bench` (100k bonds), `make serve` (HTTP API on port 8080). `PYTHONPATH=src python scripts/time_run.py 2000` times the end-to-end `run` on a random book against the vector kernel.
+
+A GitHub Actions workflow (`.github/workflows/docker.yml`) runs `make run` on Ubuntu for every push, so each commit's Docker build, in-image test suite and sample run are checked on a clean machine.
 
 ## What it handles
 
@@ -58,7 +62,7 @@ flowchart LR
 2. **Schedule.** Coupon dates are computed as `anchor ± k·months` from maturity (front stubs) or issue (back stubs). Payment dates are adjusted, and accrual dates stay unadjusted unless the term sheet asks otherwise.
 3. **Bond.** One `NotionalGrid` maps every date to a position measured in coupon periods. ICMA accrual and street-convention exponents both come from this map, so they cannot disagree. Discounting uses doubles. Money that changes hands (accrued interest, cash-flow reports, settlement amounts) uses exact `Fraction` arithmetic, rounded once with banker's rounding. For a price quote the settlement amount is built from the quoted decimal mid plus the exact accrued, so no float enters it.
 4. **Profile.** For a settlement date the bond produces exponents, amounts per 100 of outstanding notional and the exact accrued interest. Ex-coupon and called scenarios only change this profile, and the numeric kernels stay the same.
-5. **Kernels.** `pricing.py` (scalar) and `batch.py` (vectorised) solve the same equation. The test suite checks they agree to 1e-12.
+5. **Kernels.** `pricing.py` (scalar) and `batch.py` (vectorised) solve the same equation. The test suite checks they agree to 1e-12. `run` and the API price quote by quote on the scalar kernel, so each quote is exact and fails on its own; the vector kernel drives `bench` and is the path for whole books (SUBMISSION §7).
 
 ```
 src/bondengine/
@@ -95,6 +99,24 @@ All input files are read as UTF-8, with or without the byte-order mark that Exce
 
 `pricing.csv` (one row per accepted quote), `rejections.csv` (every rejected term sheet, quote and trade row, with its reason, ordered by bond, stage and row number), `elasticity.json`, `summary.json`. The same inputs always produce byte-identical files: rows are sorted, there are no timestamps, and floats use round-trip formatting. A test checks this.
 
+In `rejections.csv`, `stage` says where the input failed (`term_sheet`, `curve`, `quote row N`, `pricing row N`, `trades row N`), and N is the line number in that file, counting the header as line 1.
+
+`pricing.csv` columns. Prices are per 100 of outstanding notional, rates and yields are decimals a year (0.0785 is 7.85%), and a blank cell means "not available":
+
+| Column | Meaning |
+|---|---|
+| `bond_id`, `status`, `trade_date`, `settlement`, `quote_type` | the quote, its settlement date, `CLEAN_PRICE` or `YIELD` |
+| `clean_mid`, `accrued`, `dirty_mid` | mid clean price, accrued interest (negative when ex-coupon), dirty price |
+| `ytm`, `ytw`, `workout_date` | yield to maturity, yield to worst, and the date that gives the worst (maturity unless a call is worse) |
+| `bid_yield`, `ask_yield` | yield of each quoted side (to worst for callable bonds) |
+| `macaulay_duration`, `modified_duration`, `convexity` | in years, years, years² |
+| `dv01` | price change per 100 for a 1 bp fall in yield |
+| `price_yield_elasticity` | (dP/P) / (dy/y) |
+| `z_spread` | continuously compounded spread over the bootstrapped curve (blank without a usable curve) |
+| `demand_elasticity_price`, `demand_elasticity_yield` | % change in traded quantity for a 1% change in price, and in yield |
+| `ex_coupon`, `convention` | `True` inside the record-date window; `STREET` or `XIRR` |
+| `quantity`, `settlement_amount` | original face traded; cash to settle in rupees, exact and rounded once to the paisa |
+
 ## HTTP API
 
 ```bash
@@ -104,12 +126,31 @@ curl -s localhost:8080/v1/price -d '{"term_sheet": {"bond_id":"X","issue_date":"
   "calendar":"IN","yield_convention":"XIRR"}, "trade_date":"2026-12-01", "clean_price":99.5}'
 ```
 
+Response (200), for the request above:
+
+```json
+{"bond_id": "X", "settlement": "2026-12-02", "workout_date": "2029-03-15", "clean": 99.5,
+ "dirty": 105.134795, "accrued": 5.634795, "yield": 0.080575, "macaulay_duration": 2.07104,
+ "modified_duration": 1.91661, "convexity": 5.71673, "dv01": 0.02015, "yield_elasticity": -0.15443,
+ "ex_coupon": false, "convention": "XIRR"}
+```
+
+(Values rounded here; the API returns full doubles.) Errors come back as `{"error": "<reason>"}`:
+
+| Status | When |
+|---|---|
+| 400 | bad input: unknown field, bad date, value outside the sanity bands, settlement after maturity, and so on |
+| 404 | any path other than `POST /v1/price` and `GET /healthz` |
+| 408 | the request body did not arrive within the 10 s socket timeout |
+| 413 | the body is over 256 KB |
+| 500 | an unexpected fault (the connection still gets an answer) |
+
 Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Each socket read times out after 10 s, so a client that stalls mid-request gets a 408 (or a closed connection) and cannot hold a handler thread. Callable bonds return the worst-case workout.
 
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 199 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 211 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
@@ -121,4 +162,5 @@ The suite has these kinds of test:
 * **Hardening (`tests/test_hardening.py`):** poisoned term sheets and date overflow become rejections instead of crashing the run, strict parsing, API sanity bands, the batch and the API agreeing on holidays, exact settlement amounts (including amortised bonds), and callable-bond yield columns.
 * **Settlement edges (`tests/test_settlement_edges.py`):** a coupon that a PRECEDING or MODIFIED_FOLLOWING adjustment pays on or before settlement goes to the seller (negative accrued, as when ex-coupon), wide yield quotes are rejected, and the API refuses a weekend or holiday `settlement_date`.
 * **Input strictness (`tests/test_input_strictness.py`):** a coupon bond without a `coupon_rate` and coupon steps outside the bond's life are rejected, bad trade prints become rows in `rejections.csv`, rejections sort by row number, the API takes only JSON numbers, and spaces around a term sheet's `bond_id` are removed so it matches its quotes and trades.
+* **Error messages (`tests/test_error_messages.py`):** curve errors name the file line and field, quote errors name the side and field, a yield sent as 8 for 8% gets a hint, a matured bond's error gives its dates, 400 and 413 are told apart, and every numeric cell of `pricing.csv` is a plain number.
 * **Adversarial inputs (`tests/test_adversarial_inputs.py`):** files saved with a byte-order mark give byte-identical outputs, a par rate that cannot be fitted raises instead of looping, a bad curve costs only the Z-spread, stalled API clients get a 408 or a closed connection within the timeout, a client that resets mid-request leaves no traceback, the batch run refuses out-of-band implied prices and yields, and a missing input file is a one-line error with exit code 2.

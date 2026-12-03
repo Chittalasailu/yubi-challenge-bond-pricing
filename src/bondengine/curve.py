@@ -62,13 +62,13 @@ class CurveInstrument:
 
     def __post_init__(self) -> None:
         if self.kind not in ("ZERO", "PAR"):
-            raise ValueError(f"unknown curve instrument kind {self.kind!r}")
+            raise ValueError(f"unknown curve instrument kind {self.kind!r}; use ZERO or PAR")
         if not (math.isfinite(self.tenor) and self.tenor > 0):
-            raise ValueError("tenor must be positive")
+            raise ValueError(f"tenor_years {self.tenor} must be a positive number")
         if not math.isfinite(self.rate) or self.rate <= -0.5:
-            raise ValueError("rate out of range")
+            raise ValueError(f"rate {self.rate} must be a decimal above -0.5 (0.065 means 6.5%)")
         if self.kind == "PAR" and self.frequency <= 0:
-            raise ValueError("PAR instruments need a positive frequency")
+            raise ValueError(f"a PAR instrument needs a positive frequency, got {self.frequency}")
 
     def coupon_times(self) -> list[float]:
         n = math.ceil(self.tenor * self.frequency - 1e-9)
@@ -111,8 +111,9 @@ class ZeroCurve:
             raise ValueError("no curve instruments")
         insts = sorted(instruments, key=lambda i: i.tenor)
         tenors = [i.tenor for i in insts]
-        if len(set(tenors)) != len(tenors):
-            raise ValueError("duplicate curve tenors")
+        dups = sorted({t for t in tenors if tenors.count(t) > 1})
+        if dups:
+            raise ValueError(f"duplicate curve tenors {dups}")
         times: list[float] = []
         logs: list[float] = []
         for inst in insts:
@@ -159,12 +160,29 @@ class ZeroCurve:
 
 
 def load_curve_csv(path: str | Path) -> ZeroCurve:
+    """Read curve.csv. A bad row raises ValueError naming its line (the header is line 1)."""
     insts = []
     with open(path, newline="", encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            insts.append(CurveInstrument((row.get("kind") or "").strip().upper(), float(row["tenor_years"]),
-                                         float(row["rate"]), int(row.get("frequency") or 2)))
+        for line, row in enumerate(csv.DictReader(fh), start=2):
+            try:
+                insts.append(CurveInstrument((row.get("kind") or "").strip().upper(),
+                                             _field(row, "tenor_years", float), _field(row, "rate", float),
+                                             _field(row, "frequency", int, default=2)))
+            except ValueError as exc:
+                raise ValueError(f"curve.csv line {line}: {exc}") from None
     return ZeroCurve.bootstrap(insts)
+
+
+def _field(row: dict, name: str, kind: type, default: int | None = None):
+    raw = (row.get(name) or "").strip()
+    if not raw:
+        if default is not None:
+            return default
+        raise ValueError(f"{name} is missing")
+    try:
+        return kind(raw)
+    except ValueError:
+        raise ValueError(f"{name} {raw!r} is not {'a whole number' if kind is int else 'a number'}") from None
 
 
 def curve_dirty_price(curve: ZeroCurve, pay_years, amounts, z: float) -> float:

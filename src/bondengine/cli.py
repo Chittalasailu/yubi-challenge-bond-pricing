@@ -10,6 +10,11 @@ from pathlib import Path
 from .bench import format_report, run_benchmark
 
 
+LEGEND = ("Q: C = clean-price quote, Y = yield quote.  clean, accrued: per 100 outstanding.  YTM/YTW: % a year.\n"
+          "ModDur: years.  DV01: price change per 100 for a 1 bp fall in yield.  Z bp: Z-spread over the curve.\n"
+          "eD(y): % change in demand for a 1% change in yield (from trade prints).")
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from .engine import run_pipeline
 
@@ -22,21 +27,24 @@ def _cmd_run(args: argparse.Namespace) -> int:
           f"quotes priced {s['quotes_priced']}, rejected {s['quotes_rejected']}; "
           f"trade rows rejected {s['trade_rows_rejected']}; "
           f"curve pillars {s['curve_pillars']}; elapsed {elapsed:.2f} s")
-    hdr = f"{'bond':<24}{'settle':>12}{'clean':>11}{'accrued':>10}{'YTM %':>9}{'YTW %':>9}" \
+    w = max([4] + [len(r["bond_id"]) for r in res["priced"]]) + 2     # widest bond_id sets the column
+    hdr = f"{'bond':<{w}}{'Q':<2}{'settle':>11}{'clean':>11}{'accrued':>10}{'YTM %':>9}{'YTW %':>9}" \
           f"{'ModDur':>8}{'DV01':>8}{'Z bp':>8}{'eD(y)':>8}"
     print(hdr)
     print("-" * len(hdr))
     for r in res["priced"]:
         zs = r.get("z_spread")
         ed = r.get("demand_elasticity_yield")
-        print(f"{r['bond_id']:<24}{r['settlement']:>12}{r['clean_mid']:>11.4f}{r['accrued']:>10.4f}"
-              f"{r['ytm'] * 100:>9.4f}{r['ytw'] * 100:>9.4f}{r['modified_duration']:>8.3f}"
+        print(f"{r['bond_id']:<{w}}{r['quote_type'][0]:<2}{r['settlement']:>11}{r['clean_mid']:>11.4f}"
+              f"{r['accrued']:>10.4f}{r['ytm'] * 100:>9.4f}{r['ytw'] * 100:>9.4f}{r['modified_duration']:>8.3f}"
               f"{r['dv01']:>8.4f}{'' if zs is None else f'{zs * 1e4:.1f}':>8}"
               f"{'' if ed is None else f'{ed:.2f}':>8}")
+    print(LEGEND)
     if res["rejections"]:
-        print("\nRejected inputs:")
+        wr = max(len(r["bond_id"] or "?") for r in res["rejections"]) + 2
+        print("\nRejected inputs (row = line number in the file, header = line 1):")
         for r in res["rejections"]:
-            print(f"  {r['bond_id'] or '?':<24}{r['stage']:<18}{r['reason']}")
+            print(f"  {r['bond_id'] or '?':<{wr}}{r['stage']:<18}{r['reason']}")
     print(f"\noutputs written to {Path(args.out).resolve()}")
     if not args.no_bench:
         print(f"\n== Benchmark ({args.bench_n:,} random bonds, seed {args.seed}) ==")

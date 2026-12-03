@@ -73,7 +73,7 @@ def _check(**kw):
     ({"trade_date": date(2026, 12, 9)}, "after as-of"),
     ({"bond_id": "X"}, "unknown bond_id"),
     ({"bid": None, "ask": None}, "no bid or ask"),
-    ({"bid": math.nan}, "non-finite"),
+    ({"bid": math.nan}, "bid is not a finite number"),
     ({"bid": -1.0, "ask": None}, "sanity band"),
     ({"bid": 80.0, "ask": 95.0}, "too wide"),
     ({"quote_type": "SPREAD"}, "quote_type"),
