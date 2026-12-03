@@ -103,7 +103,7 @@ def exact_mid(q: Quote) -> Fraction:
 def load_quotes_csv(path: str | Path) -> list[QuoteCheck]:
     """Parse every row. A row that fails to parse becomes a rejected check."""
     out = []
-    with open(path, newline="", encoding="utf-8") as fh:
+    with open(path, newline="", encoding="utf-8-sig") as fh:
         for i, row in enumerate(csv.DictReader(fh), start=2):
             try:
                 out.append(QuoteCheck(parse_quote_row(row), i))

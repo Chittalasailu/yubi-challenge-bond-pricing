@@ -102,7 +102,7 @@ class BusinessCalendar:
 def load_holidays_csv(path: str | Path) -> frozenset[date]:
     """Read a CSV with a ``date`` column (ISO format)."""
     out: set[date] = set()
-    with open(path, newline="", encoding="utf-8") as fh:
+    with open(path, newline="", encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             raw = (row.get("date") or "").strip()
             if raw and not raw.startswith("#"):

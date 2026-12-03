@@ -89,6 +89,8 @@ src/bondengine/
 * `config.json`: `as_of` plus the validation thresholds (price band, yield band, staleness, `max_relative_spread` for price quotes, `max_yield_spread` for yield quotes)
 * `holidays_<CAL>.csv` (e.g. `holidays_IN.csv`): optional dated holidays added to that calendar for this run only. `run`, `price` and `serve` all read them from the same `--data` folder, so the batch and the API agree on business days.
 
+All input files are read as UTF-8, with or without the byte-order mark that Excel adds. A `curve.csv` that cannot be used (a bad row, or a par rate no discount factor can fit) is reported in `rejections.csv` with stage `curve`; the book is still priced and only the Z-spread column is left blank. The batch run applies the sanity bands to the implied side too, as the API does: the price implied by a YIELD quote and the yield to worst implied by a price quote.
+
 ## Outputs (`out/`)
 
 `pricing.csv` (one row per accepted quote), `rejections.csv` (every rejected term sheet, quote and trade row, with its reason, ordered by bond, stage and row number), `elasticity.json`, `summary.json`. The same inputs always produce byte-identical files: rows are sorted, there are no timestamps, and floats use round-trip formatting. A test checks this.
@@ -102,16 +104,16 @@ curl -s localhost:8080/v1/price -d '{"term_sheet": {"bond_id":"X","issue_date":"
   "calendar":"IN","yield_convention":"XIRR"}, "trade_date":"2026-12-01", "clean_price":99.5}'
 ```
 
-Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Callable bonds return the worst-case workout.
+Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Each socket read times out after 10 s, so a client that stalls mid-request gets a 408 (or a closed connection) and cannot hold a handler thread. Callable bonds return the worst-case workout.
 
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 185 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 199 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
-The suite has four kinds of test:
+The suite has these kinds of test:
 
 * **Reference values:** ISDA day-count examples, closed-form annuity prices, hand-computed XIRR and street prices, and t quantiles.
 * **Properties over random term sheets:** price-yield round trip to 1e-10, strictly decreasing and convex price, duration bounded by the last cash flow, finite-difference DV01, exact principal conservation, accrued-interest bounds, pull to par, and scalar-vs-vector parity.
@@ -119,3 +121,4 @@ The suite has four kinds of test:
 * **Hardening (`tests/test_hardening.py`):** poisoned term sheets and date overflow become rejections instead of crashing the run, strict parsing, API sanity bands, the batch and the API agreeing on holidays, exact settlement amounts (including amortised bonds), and callable-bond yield columns.
 * **Settlement edges (`tests/test_settlement_edges.py`):** a coupon that a PRECEDING or MODIFIED_FOLLOWING adjustment pays on or before settlement goes to the seller (negative accrued, as when ex-coupon), wide yield quotes are rejected, and the API refuses a weekend or holiday `settlement_date`.
 * **Input strictness (`tests/test_input_strictness.py`):** a coupon bond without a `coupon_rate` and coupon steps outside the bond's life are rejected, bad trade prints become rows in `rejections.csv`, rejections sort by row number, the API takes only JSON numbers, and spaces around a term sheet's `bond_id` are removed so it matches its quotes and trades.
+* **Adversarial inputs (`tests/test_adversarial_inputs.py`):** files saved with a byte-order mark give byte-identical outputs, a par rate that cannot be fitted raises instead of looping, a bad curve costs only the Z-spread, stalled API clients get a 408 or a closed connection within the timeout, a client that resets mid-request leaves no traceback, the batch run refuses out-of-band implied prices and yields, and a missing input file is a one-line error with exit code 2.

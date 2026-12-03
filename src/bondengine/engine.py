@@ -39,7 +39,7 @@ class Universe:
 
 
 def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Universe:
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(raw, list):
         raise ValueError("term_sheets.json must hold a JSON list")
     bonds: dict[str, Bond] = {}
@@ -119,7 +119,7 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond]) -> tuple[Elastici
     """Fit demand elasticity from trade prints. Each unusable row comes back as a rejection with a reason."""
     by_bond: dict[str, list[tuple[float, float]]] = defaultdict(list)
     rejections: list[dict] = []
-    with open(trades_path, newline="", encoding="utf-8") as fh:
+    with open(trades_path, newline="", encoding="utf-8-sig") as fh:
         for i, row in enumerate(csv.DictReader(fh), start=2):   # row 1 is the header
             reason, p, q = _trade_row_problem(row, bonds)
             if reason is not None:
@@ -189,6 +189,36 @@ def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None) -> dict:
     }
 
 
+def _check_implied(row: dict, cfg: ValidationConfig) -> None:
+    """Refuse a computed price or yield outside the sanity bands, as the HTTP API does.
+
+    The quoted side is checked in ``validate``. This checks the other side: the
+    price implied by a YIELD quote, and the yield (to worst) implied by a
+    CLEAN_PRICE quote.
+    """
+    if row["quote_type"] == "YIELD":
+        value, lo, hi, what = row["clean_mid"], cfg.min_price, cfg.max_price, "implied clean price"
+    else:
+        value, lo, hi, what = row["ytw"], cfg.min_yield, cfg.max_yield, "implied yield"
+    if not lo <= value <= hi:
+        raise ValueError(f"{what} {value!r} outside sanity band [{lo}, {hi}]")
+
+
+def _load_curve(path: Path) -> tuple[ZeroCurve | None, list[dict]]:
+    """The discount curve, or None with a rejection row if curve.csv cannot be used.
+
+    A bad curve costs only the Z-spread column. Prices, yields and risk do not
+    depend on it, so the book is still priced.
+    """
+    if not path.exists():
+        return None, []
+    try:
+        return load_curve_csv(path), []
+    except INPUT_ERRORS as exc:
+        return None, [{"bond_id": "", "stage": "curve", "reason": f"curve not used, Z-spread left blank: "
+                                                                   f"{_reason(exc)}"}]
+
+
 COLUMNS = ["bond_id", "status", "trade_date", "settlement", "quote_type", "clean_mid", "accrued",
            "dirty_mid", "ytm", "ytw", "workout_date", "bid_yield", "ask_yield", "macaulay_duration",
            "modified_duration", "convexity", "dv01", "price_yield_elasticity", "z_spread",
@@ -199,7 +229,7 @@ COLUMNS = ["bond_id", "status", "trade_date", "settlement", "quote_type", "clean
 def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg_raw = json.loads((data_dir / "config.json").read_text(encoding="utf-8"))
+    cfg_raw = json.loads((data_dir / "config.json").read_text(encoding="utf-8-sig"))
     as_of = parse_date(cfg_raw["as_of"])
     try:
         vcfg = ValidationConfig(as_of=as_of, **{k: v for k, v in cfg_raw.items() if k != "as_of"})
@@ -208,7 +238,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
 
     # Holidays are scoped to this run; the global calendar registry is never modified.
     universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))
-    curve = load_curve_csv(data_dir / "curve.csv") if (data_dir / "curve.csv").exists() else None
+    curve, curve_errors = _load_curve(data_dir / "curve.csv")
     trades = data_dir / "trades.csv"
     pooled, per_bond, trade_rejections = (estimate_demand(trades, universe.bonds) if trades.exists()
                                           else (None, {}, []))
@@ -225,6 +255,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
             continue
         try:
             row = price_quote(universe.bonds[ident], chk, curve)
+            _check_implied(row, vcfg)
         except INPUT_ERRORS as exc:   # one bad bond never stops the book
             quote_rejections.append({"bond_id": ident, "stage": f"pricing row {chk.row}",
                                      "reason": _reason(exc)})
@@ -236,7 +267,8 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         priced.append(row)
 
     priced.sort(key=lambda r: (r["bond_id"], r["trade_date"]))
-    rejections = sorted(universe.errors + quote_rejections + trade_rejections, key=_rejection_key)
+    rejections = sorted(curve_errors + universe.errors + quote_rejections + trade_rejections,
+                        key=_rejection_key)
     with open(out_dir / "pricing.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(COLUMNS)

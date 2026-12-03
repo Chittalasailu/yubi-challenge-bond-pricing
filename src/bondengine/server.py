@@ -8,7 +8,9 @@ Every request is stateless and builds its own Bond. Handler threads share only
 read-only data (the holiday map) and thread-safe caches. Bad input returns 400
 with a reason and never a guessed price. A settlement_date must be a business
 day in the bond's calendar. Inputs and results outside the default sanity
-bands of quote validation (PRICE_BAND, YIELD_BAND) are refused.
+bands of quote validation (PRICE_BAND, YIELD_BAND) are refused. Each socket
+read times out after REQUEST_TIMEOUT_S, so a stalled client cannot hold a
+handler thread.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from .marketdata import PRICE_BAND, YIELD_BAND
 from .pricing import price_from_yield, price_to_worst, yield_from_price, yield_to_worst
 
 MAX_BODY = 256 * 1024
+REQUEST_TIMEOUT_S = 10.0   # per socket read; a pricing request is a few hundred bytes
 
 
 # Errors caused by bad input: answered with 400. OverflowError (an
@@ -85,13 +88,23 @@ def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
 class Handler(BaseHTTPRequestHandler):
     server_version = "bondengine/1.0"
 
+    def setup(self) -> None:
+        # A socket timeout, so a client that sends half a request (or nothing)
+        # cannot hold a handler thread forever. Header reads that time out are
+        # closed by the base class; a body read that times out gets a 408.
+        self.timeout = getattr(self.server, "request_timeout", REQUEST_TIMEOUT_S)
+        super().setup()
+
     def _send(self, code: int, body: dict) -> None:
         data = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:   # client went away or stopped reading: drop the reply, not a traceback
+            self.close_connection = True
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/healthz":
@@ -111,7 +124,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(413 if length > MAX_BODY else 400, {"error": "missing or oversized body"})
             return
         try:
-            payload = json.loads(self.rfile.read(length))
+            raw = self.rfile.read(length)
+        except TimeoutError:
+            self.close_connection = True
+            self._send(408, {"error": f"request body not received within {self.timeout} s"})
+            return
+        except ConnectionError:   # client reset the connection: there is nobody to answer
+            self.close_connection = True
+            return
+        if len(raw) < length:   # client closed early
+            self.close_connection = True
+            self._send(400, {"error": "request body shorter than Content-Length"})
+            return
+        try:
+            payload = json.loads(raw)
             body = handle_price(payload, getattr(self.server, "holidays", None))
         except INPUT_ERRORS as exc:
             msg = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
@@ -127,7 +153,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(host: str = "127.0.0.1", port: int = 8080,
-                holidays: HolidayMap | None = None) -> ThreadingHTTPServer:
+                holidays: HolidayMap | None = None,
+                request_timeout: float = REQUEST_TIMEOUT_S) -> ThreadingHTTPServer:
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.holidays = dict(holidays or {})   # read-only after start; shared by handler threads
+    srv.request_timeout = request_timeout
     return srv

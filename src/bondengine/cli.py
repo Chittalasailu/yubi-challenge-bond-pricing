@@ -56,7 +56,7 @@ def _cmd_price(args: argparse.Namespace) -> int:
     from .calendars import load_market_holidays
     from .server import handle_price
 
-    payload = {"term_sheet": json.loads(Path(args.term_sheet).read_text(encoding="utf-8")),
+    payload = {"term_sheet": json.loads(Path(args.term_sheet).read_text(encoding="utf-8-sig")),
                "settlement_date": args.settle}
     if args.yld is not None:
         payload["yield"] = args.yld
@@ -117,6 +117,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         return args.fn(args)
+    except OSError as exc:      # missing input file, unwritable --out folder, port already in use
+        where = f": {exc.filename}" if exc.filename else ""
+        print(f"error: {exc.strerror or exc}{where}", file=sys.stderr)
+        return 2
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

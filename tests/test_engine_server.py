@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from bondengine.engine import run_pipeline, settlement_amount
-from bondengine.pricing import price_from_yield
+from bondengine.marketdata import PRICE_BAND, YIELD_BAND
+from bondengine.pricing import price_from_yield, yield_to_worst
 from bondengine.server import make_server
 from bondengine.synthetic import random_bonds
 
@@ -71,9 +72,12 @@ def test_out_of_sample_universe(sample_dir, tmp_path):
                 settle = b.settlement_date(as_of)
                 y = float(rng.uniform(0.03, 0.14))
                 clean = price_from_yield(b, settle, y).clean
+                ytw = yield_to_worst(b, settle, clean).yield_ if b.ts.call_schedule else y
             except ValueError:
                 continue
-            if not 1.0 <= clean <= 500.0:
+            # The engine refuses a quoted price or an implied yield to worst outside the sanity bands
+            # (e.g. a callable priced at 191 with a call at 100.40 in 18 months: YTW -34%).
+            if not (PRICE_BAND[0] <= clean <= PRICE_BAND[1] and YIELD_BAND[0] <= ytw <= YIELD_BAND[1]):
                 continue
             expected[b.bond_id] = y
             w.writerow([b.bond_id, str(as_of), "CLEAN_PRICE", repr(clean), repr(clean), "1000000"])

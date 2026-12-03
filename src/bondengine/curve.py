@@ -19,6 +19,10 @@ import numpy as np
 from .instrument import Bond
 from .pricing import PricingError
 
+# Each step moves the pillar's log discount factor by 1, so 200 steps reach
+# e^-200 and e^+200: far past any real rate, well short of float overflow.
+_MAX_BRACKET_STEPS = 200
+
 
 def illinois(fn: Callable[[float], float], lo: float, hi: float, tol: float = 1e-15,
              max_iter: int = 300) -> float:
@@ -125,10 +129,22 @@ class ZeroCurve:
 
             guess = -inst.tenor * math.log1p(inst.rate)
             lo, hi = guess - 1.0, guess + 1.0
-            while residual(lo) > 0:
+            # The bracket search is bounded. If the earlier pillars' discount factors
+            # already make the coupons alone worth more than par, no discount factor
+            # at this tenor fits the rate, and an unbounded search would never end.
+            for _ in range(_MAX_BRACKET_STEPS):
+                if residual(lo) <= 0:
+                    break
                 lo -= 1.0
-            while residual(hi) < 0:
+            else:
+                raise PricingError(f"PAR rate {inst.rate} at {inst.tenor}y cannot be fitted: its coupons "
+                                   f"alone are worth more than par on the earlier pillars")
+            for _ in range(_MAX_BRACKET_STEPS):
+                if residual(hi) >= 0:
+                    break
                 hi += 1.0
+            else:
+                raise PricingError(f"PAR rate {inst.rate} at {inst.tenor}y cannot be fitted")
             root = illinois(residual, lo, hi)   # solve before mutating the pillar lists
             times.append(inst.tenor)
             logs.append(root)
@@ -144,9 +160,9 @@ class ZeroCurve:
 
 def load_curve_csv(path: str | Path) -> ZeroCurve:
     insts = []
-    with open(path, newline="", encoding="utf-8") as fh:
+    with open(path, newline="", encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
-            insts.append(CurveInstrument(row["kind"].strip().upper(), float(row["tenor_years"]),
+            insts.append(CurveInstrument((row.get("kind") or "").strip().upper(), float(row["tenor_years"]),
                                          float(row["rate"]), int(row.get("frequency") or 2)))
     return ZeroCurve.bootstrap(insts)
 
