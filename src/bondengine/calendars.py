@@ -100,13 +100,35 @@ class BusinessCalendar:
 
 
 def load_holidays_csv(path: str | Path) -> frozenset[date]:
-    """Read a CSV with a ``date`` column (ISO format)."""
+    """Read a holiday CSV: a ``date`` column (YYYY-MM-DD), any other columns ignored.
+
+    The column name is matched without regard to case or surrounding spaces,
+    because a spreadsheet often writes "Date". A file without such a column is
+    an error, never an empty holiday list: silently dropping the holidays would
+    move settlement and payment dates. A bad row raises ValueError naming the
+    file and its line (the header is line 1). Blank rows and rows whose first
+    cell starts with "#" are skipped.
+    """
+    path = Path(path)
     out: set[date] = set()
     with open(path, newline="", encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            raw = (row.get("date") or "").strip()
-            if raw and not raw.startswith("#"):
+        reader = csv.reader(fh)
+        header = next(reader, None)
+        names = [(h or "").strip().lower() for h in header or ()]
+        if "date" not in names:
+            raise ValueError(f"{path.name}: no 'date' column (header is {header or []}); "
+                             f"the file needs a date column of YYYY-MM-DD holidays")
+        col = names.index("date")
+        for line, row in enumerate(reader, start=2):
+            if not row or not "".join(row).strip() or row[0].strip().startswith("#"):
+                continue
+            raw = row[col].strip() if col < len(row) else ""
+            if not raw:
+                raise ValueError(f"{path.name} line {line}: the date is missing")
+            try:
                 out.add(parse_date(raw))
+            except ValueError:
+                raise ValueError(f"{path.name} line {line}: date {raw!r} is not a YYYY-MM-DD date") from None
     return frozenset(out)
 
 
@@ -132,7 +154,9 @@ def get_calendar(name: str, extra_holidays: HolidayMap | None = None) -> Busines
 
     ``extra_holidays`` adds dated (movable) holidays per calendar name for this
     lookup only. The registry is never modified, so two runs or two API
-    requests with different holiday files cannot affect each other.
+    requests with different holiday files cannot affect each other. A name
+    that is not built in but has a holiday file (holidays_NSE.csv gives
+    ``NSE``) is a calendar of Saturday/Sunday weekends plus those dates.
     """
     parts = [p.strip().upper() for p in str(name).split("+") if p.strip()]
     if not parts:
@@ -141,8 +165,11 @@ def get_calendar(name: str, extra_holidays: HolidayMap | None = None) -> Busines
     cal: BusinessCalendar | None = None
     for p in parts:
         base = _REGISTRY.get(p)
+        if base is None and p in extra:
+            base = BusinessCalendar(p)          # weekends; its dated holidays are added below
         if base is None:
-            raise ValueError(f"unknown calendar: {p!r}")
+            known = sorted(set(_REGISTRY) | set(extra))
+            raise ValueError(f"unknown calendar {p!r}; use one of {known}, or add a holidays_{p}.csv file")
         if extra.get(p):
             base = BusinessCalendar(base.name, base.holidays | extra[p], base.weekend, base.annual_rules)
         cal = base if cal is None else cal.union(base)

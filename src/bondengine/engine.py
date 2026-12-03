@@ -235,11 +235,7 @@ def load_config(path: Path) -> ValidationConfig:
         unknown = sorted(set(raw) - known)
         if unknown:
             raise ValueError(f"unknown settings {unknown}; known ones are {sorted(known)}")
-        try:
-            as_of = parse_date(raw["as_of"])
-        except ValueError:
-            raise ValueError(f"as_of {raw['as_of']!r} is not a YYYY-MM-DD date") from None
-        return ValidationConfig(**{**raw, "as_of": as_of})
+        return ValidationConfig(**{**raw, "as_of": parse_date(raw["as_of"], "as_of")})
     except ValueError as exc:
         raise ValueError(f"config.json: {exc}") from None
 
@@ -267,9 +263,18 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
 
     quote_rejections: list[dict] = []
     priced: list[dict] = []
+    first_row: dict[tuple, int] = {}   # quote -> the row it first appeared on
     for chk in load_quotes_csv(data_dir / "quotes.csv"):
         validate(chk, set(universe.bonds), vcfg)
         ident = chk.quote.bond_id if chk.quote else ""
+        if chk.ok:
+            # The same quote twice (same bond, date, type, sides, size and source) is a
+            # feed error. Pricing both would count its settlement twice.
+            q = chk.quote
+            seen = first_row.setdefault((q.bond_id, q.trade_date, q.quote_type, q.bid, q.ask, q.quantity,
+                                         q.source), chk.row)
+            if seen != chk.row:
+                chk.reasons.append(f"duplicate of quote row {seen}")
         if not chk.ok:
             quote_rejections.append({"bond_id": ident, "stage": f"quote row {chk.row}",
                                      "reason": "; ".join(chk.reasons)})

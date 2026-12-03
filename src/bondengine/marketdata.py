@@ -106,7 +106,7 @@ def _trade_date(raw: str | None):
 
 
 def parse_quote_row(row: dict[str, str]) -> Quote:
-    qt = (row.get("quote_type") or "CLEAN_PRICE").strip().upper()
+    qt = (row.get("quote_type") or "").strip().upper()   # blank is refused in validate, never guessed
     return Quote(
         bond_id=(row.get("bond_id") or "").strip(),
         trade_date=_trade_date(row.get("trade_date")),
@@ -157,8 +157,12 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
     r = check.reasons
     if q.bond_id not in known_ids:
         r.append(f"unknown bond_id {q.bond_id!r}")
+    if not q.quote_type:
+        r.append("quote_type is missing; use CLEAN_PRICE or YIELD")
+        return check
     if q.quote_type not in QUOTE_TYPES:
-        r.append(f"unknown quote_type {q.quote_type!r}")
+        r.append(f"unknown quote_type {q.quote_type!r}; use CLEAN_PRICE or YIELD")
+        return check
     if q.trade_date > cfg.as_of:
         r.append(f"trade_date {q.trade_date} is after as-of {cfg.as_of}")
     elif (cfg.as_of - q.trade_date).days > cfg.max_staleness_days:

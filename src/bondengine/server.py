@@ -77,11 +77,11 @@ def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
     ts = TermSheet.from_dict(raw_ts)
     bond = Bond(ts, get_calendar(ts.calendar, holidays))
     if "settlement_date" in payload:
-        settle = parse_date(payload["settlement_date"])
+        settle = parse_date(payload["settlement_date"], "settlement_date")
         if not bond.calendar.is_business_day(settle):
             raise ValueError(f"settlement_date {settle} is not a business day in calendar {bond.calendar.name!r}")
     elif "trade_date" in payload:
-        settle = bond.settlement_date(parse_date(payload["trade_date"]))
+        settle = bond.settlement_date(parse_date(payload["trade_date"], "trade_date"))
     else:
         raise ValueError("trade_date or settlement_date is required")
     has_y, has_p = "yield" in payload, "clean_price" in payload

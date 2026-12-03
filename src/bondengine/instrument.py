@@ -77,7 +77,7 @@ def _dated_pairs(raw: Any, name: str) -> tuple[tuple[date, Decimal], ...]:
             d, v = item.get("date"), item.get("value")
         else:
             d, v = item
-        out.append((parse_date(d), _dec(v, name)))
+        out.append((parse_date(d, f"{name} date"), _dec(v, name)))
     out.sort(key=lambda p: p[0])
     if len({d for d, _ in out}) != len(out):
         raise ValueError(f"{name}: duplicate dates")
@@ -163,8 +163,8 @@ class TermSheet:
             if req not in raw:
                 raise ValueError(f"term sheet missing {req!r}")
         r = dict(raw)
-        r["issue_date"] = parse_date(r["issue_date"])
-        r["maturity_date"] = parse_date(r["maturity_date"])
+        r["issue_date"] = parse_date(r["issue_date"], "issue_date")
+        r["maturity_date"] = parse_date(r["maturity_date"], "maturity_date")
         r["frequency"] = _int(r["frequency"], "frequency")
         # A coupon bond with no rate is a data error, not a 0% bond. Only a
         # zero-coupon bond (frequency 0) may leave coupon_rate out.

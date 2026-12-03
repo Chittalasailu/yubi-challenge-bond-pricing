@@ -6,6 +6,7 @@ rather than by repeated stepping. Repeated stepping drifts: 31-Jan -> 28-Feb ->
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 
 _DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
@@ -57,10 +58,22 @@ def contains_feb29(start_exclusive: date, end_inclusive: date) -> bool:
     return False
 
 
-def parse_date(value: str | date) -> date:
+_YYYY_MM_DD = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def parse_date(value: str | date, name: str = "date") -> date:
+    """A date written as YYYY-MM-DD (surrounding spaces allowed), or a date object.
+
+    Only that one form is accepted. Python's ``date.fromisoformat`` would also
+    take 20261201 and ISO week dates such as 2026-W49-2, which no input file
+    here is meant to contain.
+    """
     if isinstance(value, date):
         return value
-    try:
-        return date.fromisoformat(str(value).strip())
-    except ValueError as exc:
-        raise ValueError(f"invalid ISO date: {value!r}") from exc
+    text = value.strip() if isinstance(value, str) else None
+    if text is not None and _YYYY_MM_DD.fullmatch(text):
+        try:
+            return date.fromisoformat(text)
+        except ValueError:      # 2026-02-30 and the like
+            pass
+    raise ValueError(f"{name} {value!r} is not a YYYY-MM-DD date")
