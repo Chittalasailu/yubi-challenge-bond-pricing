@@ -1,0 +1,143 @@
+"""Business-day calendars and date-adjustment conventions.
+
+A calendar combines weekend days, fixed-date annual rules (for example 26-Jan
+or 15-Aug in India) and explicit dated holidays loaded from a CSV file. Rules
+cover any year, so the engine does not depend on a hard-coded date list for
+the national holidays.
+"""
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from enum import Enum
+from pathlib import Path
+
+from .dates import parse_date
+
+_MAX_SCAN = 370  # a calendar with no business day in a year is a data error
+
+
+class BDC(str, Enum):
+    UNADJUSTED = "UNADJUSTED"
+    FOLLOWING = "FOLLOWING"
+    MODIFIED_FOLLOWING = "MODIFIED_FOLLOWING"
+    PRECEDING = "PRECEDING"
+    MODIFIED_PRECEDING = "MODIFIED_PRECEDING"
+
+    @classmethod
+    def parse(cls, value: "str | BDC") -> "BDC":
+        if isinstance(value, BDC):
+            return value
+        key = str(value).strip().upper().replace(" ", "_").replace("-", "_")
+        aliases = {"F": "FOLLOWING", "MF": "MODIFIED_FOLLOWING", "P": "PRECEDING",
+                   "MP": "MODIFIED_PRECEDING", "NONE": "UNADJUSTED"}
+        return cls(aliases.get(key, key))
+
+
+@dataclass(frozen=True)
+class BusinessCalendar:
+    name: str
+    holidays: frozenset[date] = field(default_factory=frozenset)
+    weekend: frozenset[int] = frozenset({5, 6})          # Saturday, Sunday
+    annual_rules: frozenset[tuple[int, int]] = field(default_factory=frozenset)
+
+    def __post_init__(self) -> None:
+        if len(self.weekend) >= 7:
+            raise ValueError(f"calendar {self.name!r} has no working weekday")
+
+    def is_business_day(self, d: date) -> bool:
+        return (d.weekday() not in self.weekend
+                and d not in self.holidays
+                and (d.month, d.day) not in self.annual_rules)
+
+    def _step(self, d: date, step: int) -> date:
+        for _ in range(_MAX_SCAN):
+            if self.is_business_day(d):
+                return d
+            d += timedelta(days=step)
+        raise ValueError(f"calendar {self.name!r}: no business day near {d}")
+
+    def adjust(self, d: date, bdc: BDC) -> date:
+        if bdc is BDC.UNADJUSTED or self.is_business_day(d):
+            return d
+        if bdc is BDC.FOLLOWING:
+            return self._step(d, 1)
+        if bdc is BDC.PRECEDING:
+            return self._step(d, -1)
+        if bdc is BDC.MODIFIED_FOLLOWING:
+            nxt = self._step(d, 1)
+            return nxt if nxt.month == d.month else self._step(d, -1)
+        if bdc is BDC.MODIFIED_PRECEDING:
+            prv = self._step(d, -1)
+            return prv if prv.month == d.month else self._step(d, 1)
+        raise ValueError(f"unsupported convention {bdc}")
+
+    def add_business_days(self, d: date, n: int) -> date:
+        if n == 0:
+            return self._step(d, 1)
+        step = 1 if n > 0 else -1
+        remaining = abs(n)
+        cur = d
+        guard = 0
+        while remaining:
+            cur += timedelta(days=step)
+            guard += 1
+            if guard > _MAX_SCAN * (abs(n) + 1):
+                raise ValueError(f"calendar {self.name!r}: cannot add {n} business days to {d}")
+            if self.is_business_day(cur):
+                remaining -= 1
+        return cur
+
+    def union(self, other: "BusinessCalendar") -> "BusinessCalendar":
+        return BusinessCalendar(
+            name=f"{self.name}+{other.name}",
+            holidays=self.holidays | other.holidays,
+            weekend=self.weekend | other.weekend,
+            annual_rules=self.annual_rules | other.annual_rules,
+        )
+
+
+def load_holidays_csv(path: str | Path) -> frozenset[date]:
+    """Read a CSV with a ``date`` column (ISO format)."""
+    out: set[date] = set()
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            raw = (row.get("date") or "").strip()
+            if raw and not raw.startswith("#"):
+                out.add(parse_date(raw))
+    return frozenset(out)
+
+
+# Fixed-date national holidays observed by Indian debt-market settlement.
+_INDIA_ANNUAL = frozenset({(1, 26), (5, 1), (8, 15), (10, 2), (12, 25)})
+
+_REGISTRY: dict[str, BusinessCalendar] = {
+    "NONE": BusinessCalendar("NONE", weekend=frozenset()),
+    "WEEKENDS": BusinessCalendar("WEEKENDS"),
+    "IN": BusinessCalendar("IN", annual_rules=_INDIA_ANNUAL),
+}
+
+
+def register_calendar(cal: BusinessCalendar) -> None:
+    _REGISTRY[cal.name.upper()] = cal
+
+
+def get_calendar(name: str) -> BusinessCalendar:
+    parts = [p.strip().upper() for p in str(name).split("+") if p.strip()]
+    if not parts:
+        raise ValueError("empty calendar name")
+    try:
+        cal = _REGISTRY[parts[0]]
+        for p in parts[1:]:
+            cal = cal.union(_REGISTRY[p])
+    except KeyError as exc:
+        raise ValueError(f"unknown calendar: {exc.args[0]!r}") from None
+    return cal
+
+
+def extend_calendar(name: str, holidays: frozenset[date]) -> None:
+    """Add dated (movable) holidays to a registered calendar."""
+    base = get_calendar(name)
+    register_calendar(BusinessCalendar(base.name, base.holidays | holidays,
+                                       base.weekend, base.annual_rules))

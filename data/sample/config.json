@@ -1,0 +1,9 @@
+{
+  "as_of": "2026-12-01",
+  "max_staleness_days": 5,
+  "min_price": 1.0,
+  "max_price": 500.0,
+  "min_yield": -0.1,
+  "max_yield": 2.0,
+  "max_relative_spread": 0.05
+}

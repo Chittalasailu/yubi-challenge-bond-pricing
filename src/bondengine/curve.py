@@ -1,0 +1,181 @@
+"""Zero curve: bootstrapping, discounting and Z-spread.
+
+Interpolation is linear in log discount factor between pillars, which gives
+piecewise-flat forward rates. Before the first pillar the zero rate is flat,
+and after the last pillar the last forward rate continues. The bootstrap
+solves each pillar in one dimension, so every input instrument reprices
+exactly. That is checked by the tests.
+"""
+from __future__ import annotations
+
+import csv
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from .instrument import Bond
+from .pricing import PricingError
+
+
+def illinois(fn: Callable[[float], float], lo: float, hi: float, tol: float = 1e-15,
+             max_iter: int = 300) -> float:
+    """Regula falsi with the Illinois modification. fn(lo), fn(hi) must differ in sign."""
+    flo, fhi = fn(lo), fn(hi)
+    if flo == 0:
+        return lo
+    if fhi == 0:
+        return hi
+    if (flo > 0) == (fhi > 0):
+        raise PricingError("root not bracketed")
+    side = 0
+    for _ in range(max_iter):
+        x = (lo * fhi - hi * flo) / (fhi - flo)
+        fx = fn(x)
+        if fx == 0 or abs(hi - lo) <= tol * max(1.0, abs(x)):
+            return x
+        if (fx > 0) == (fhi > 0):
+            hi, fhi = x, fx
+            if side == -1:
+                flo /= 2
+            side = -1
+        else:
+            lo, flo = x, fx
+            if side == 1:
+                fhi /= 2
+            side = 1
+    return x
+
+
+@dataclass(frozen=True)
+class CurveInstrument:
+    kind: str          # "ZERO" (annually compounded) or "PAR" (par coupon yield)
+    tenor: float       # years
+    rate: float
+    frequency: int = 2
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("ZERO", "PAR"):
+            raise ValueError(f"unknown curve instrument kind {self.kind!r}")
+        if not (math.isfinite(self.tenor) and self.tenor > 0):
+            raise ValueError("tenor must be positive")
+        if not math.isfinite(self.rate) or self.rate <= -0.5:
+            raise ValueError("rate out of range")
+        if self.kind == "PAR" and self.frequency <= 0:
+            raise ValueError("PAR instruments need a positive frequency")
+
+    def coupon_times(self) -> list[float]:
+        n = math.ceil(self.tenor * self.frequency - 1e-9)
+        return [self.tenor - j / self.frequency for j in range(n - 1, -1, -1)]
+
+
+class ZeroCurve:
+    def __init__(self, times, log_dfs):
+        t = np.asarray(times, dtype=float)
+        l = np.asarray(log_dfs, dtype=float)
+        if t.ndim != 1 or t.size == 0 or t.size != l.size:
+            raise ValueError("curve needs matching non-empty pillar arrays")
+        if np.any(np.diff(t) <= 0) or t[0] <= 0:
+            raise ValueError("pillar times must be positive and strictly increasing")
+        if not np.all(np.isfinite(l)):
+            raise ValueError("non-finite discount factors")
+        self.times = np.concatenate(([0.0], t))
+        self.log_dfs = np.concatenate(([0.0], l))
+
+    def log_df(self, t):
+        t = np.asarray(t, dtype=float)
+        if np.any(t < 0):
+            raise ValueError("curve time must be non-negative")
+        inner = np.interp(t, self.times, self.log_dfs)
+        slope = (self.log_dfs[-1] - self.log_dfs[-2]) / (self.times[-1] - self.times[-2])
+        beyond = self.log_dfs[-1] + slope * (t - self.times[-1])
+        return np.where(t > self.times[-1], beyond, inner)
+
+    def df(self, t):
+        return np.exp(self.log_df(t))
+
+    def zero_rate(self, t):
+        t = np.asarray(t, dtype=float)
+        safe = np.where(t > 0, t, 1e-12)
+        return -self.log_df(safe) / safe
+
+    @classmethod
+    def bootstrap(cls, instruments: list[CurveInstrument]) -> "ZeroCurve":
+        if not instruments:
+            raise ValueError("no curve instruments")
+        insts = sorted(instruments, key=lambda i: i.tenor)
+        tenors = [i.tenor for i in insts]
+        if len(set(tenors)) != len(tenors):
+            raise ValueError("duplicate curve tenors")
+        times: list[float] = []
+        logs: list[float] = []
+        for inst in insts:
+            if inst.kind == "ZERO":
+                times.append(inst.tenor)
+                logs.append(-inst.tenor * math.log1p(inst.rate))
+                continue
+
+            def residual(x: float, inst=inst) -> float:
+                c = cls(times + [inst.tenor], logs + [x])
+                ts = np.array(inst.coupon_times())
+                dfs = c.df(ts)
+                return float(inst.rate / inst.frequency * dfs.sum() + dfs[-1] - 1.0)
+
+            guess = -inst.tenor * math.log1p(inst.rate)
+            lo, hi = guess - 1.0, guess + 1.0
+            while residual(lo) > 0:
+                lo -= 1.0
+            while residual(hi) < 0:
+                hi += 1.0
+            root = illinois(residual, lo, hi)   # solve before mutating the pillar lists
+            times.append(inst.tenor)
+            logs.append(root)
+        return cls(times, logs)
+
+    def reprice(self, inst: CurveInstrument) -> float:
+        if inst.kind == "ZERO":
+            return float(self.df(inst.tenor)) * (1 + inst.rate) ** inst.tenor
+        ts = np.array(inst.coupon_times())
+        dfs = self.df(ts)
+        return float(inst.rate / inst.frequency * dfs.sum() + dfs[-1])
+
+
+def load_curve_csv(path: str | Path) -> ZeroCurve:
+    insts = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            insts.append(CurveInstrument(row["kind"].strip().upper(), float(row["tenor_years"]),
+                                         float(row["rate"]), int(row.get("frequency") or 2)))
+    return ZeroCurve.bootstrap(insts)
+
+
+def curve_dirty_price(curve: ZeroCurve, pay_years, amounts, z: float) -> float:
+    t = np.asarray(pay_years, dtype=float)
+    a = np.asarray(amounts, dtype=float)
+    return float(np.sum(a * curve.df(t) * np.exp(-z * t)))
+
+
+def z_spread(bond: Bond, curve: ZeroCurve, settle, clean_price: float) -> float:
+    """Continuously compounded spread over the curve that reproduces the dirty price.
+
+    Curve times are measured from the settlement date (ACT/365F).
+    """
+    prof = bond.profile(settle)
+    target = clean_price + prof.accrued
+    if not math.isfinite(target) or target <= 0:
+        raise PricingError("dirty price must be positive")
+    if max(prof.pay_years) <= 0:
+        raise PricingError("no future cash flows for spread")
+    fn = lambda z: curve_dirty_price(curve, prof.pay_years, prof.amounts, z) - target  # noqa: E731
+    lo, hi = -0.05, 0.05
+    for _ in range(60):
+        if fn(lo) > 0:
+            break
+        lo = lo * 2 - 0.05
+    for _ in range(60):
+        if fn(hi) < 0:
+            break
+        hi = hi * 2 + 0.05
+    return illinois(fn, lo, hi, tol=1e-14)

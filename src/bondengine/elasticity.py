@@ -1,0 +1,132 @@
+"""Price elasticity of demand, estimated from trade or RFQ prints.
+
+Model (constant elasticity, one demand level per bond):
+
+    ln Q_ij = a_i + e * ln P_ij + u_ij
+
+Estimated with the within (fixed-effects) estimator: ln P and ln Q are
+demeaned per bond, then e comes from OLS on the demeaned data. Standard
+errors are heteroskedasticity-robust (HC1). The interval uses Student-t
+quantiles with n - (groups + 1) degrees of freedom.
+
+A bond price moves very little for a given yield move, so price elasticity is
+also reported as a yield elasticity:
+    e_y = e * (dlnP/dlny) = e * (-D_mod * y).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass
+from statistics import NormalDist
+
+import numpy as np
+
+
+def t_quantile(p: float, dof: int) -> float:
+    """Student-t quantile via the Cornish-Fisher expansion about the normal.
+
+    Absolute error is below 1e-3 for dof >= 5 at the 97.5% level, which is
+    enough for reporting an interval.
+    """
+    if dof < 1:
+        raise ValueError("dof must be >= 1")
+    z = NormalDist().inv_cdf(p)
+    v = float(dof)
+    g1 = (z ** 3 + z) / 4
+    g2 = (5 * z ** 5 + 16 * z ** 3 + 3 * z) / 96
+    g3 = (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / 384
+    g4 = (79 * z ** 9 + 776 * z ** 7 + 1482 * z ** 5 - 1920 * z ** 3 - 945 * z) / 92160
+    return z + g1 / v + g2 / v ** 2 + g3 / v ** 3 + g4 / v ** 4
+
+
+@dataclass(frozen=True)
+class ElasticityEstimate:
+    elasticity: float
+    std_err: float
+    ci_low: float
+    ci_high: float
+    r_squared: float
+    n_obs: int
+    n_groups: int
+    confidence: float
+
+    def demand_at(self, price: float, ref_price: float, ref_qty: float) -> float:
+        return ref_qty * (price / ref_price) ** self.elasticity
+
+    def price_for_quantity(self, qty: float, ref_price: float, ref_qty: float) -> float:
+        """Price at which demand equals ``qty``: P = P0 * (Q/Q0)^(1/e)."""
+        if self.elasticity == 0:
+            raise ValueError("zero elasticity: demand does not respond to price")
+        return ref_price * (qty / ref_qty) ** (1.0 / self.elasticity)
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def estimate_elasticity(prices, quantities, groups=None, confidence: float = 0.95) -> ElasticityEstimate:
+    p = np.asarray(prices, dtype=float)
+    q = np.asarray(quantities, dtype=float)
+    if p.shape != q.shape or p.ndim != 1:
+        raise ValueError("prices and quantities must be 1-D arrays of equal length")
+    if not (np.all(np.isfinite(p)) and np.all(np.isfinite(q))):
+        raise ValueError("non-finite observations")
+    if np.any(p <= 0) or np.any(q <= 0):
+        raise ValueError("prices and quantities must be strictly positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1)")
+    g = np.zeros(p.size, dtype=np.int64) if groups is None else np.unique(np.asarray(groups), return_inverse=True)[1]
+    n_groups = int(g.max()) + 1 if g.size else 0
+    n = p.size
+    k = n_groups + 1
+    if n - k < 3:
+        raise ValueError(f"need at least {k + 3} observations, got {n}")
+
+    lp, lq = np.log(p), np.log(q)
+    counts = np.bincount(g, minlength=n_groups).astype(float)
+    x = lp - (np.bincount(g, weights=lp, minlength=n_groups) / counts)[g]
+    y = lq - (np.bincount(g, weights=lq, minlength=n_groups) / counts)[g]
+    sxx = float(np.dot(x, x))
+    if sxx <= 1e-18:
+        raise ValueError("no within-group price variation; elasticity not identified")
+    beta = float(np.dot(x, y)) / sxx
+    resid = y - beta * x
+    var = (n / (n - k)) * float(np.dot(x * x, resid * resid)) / sxx ** 2
+    se = math.sqrt(var)
+    syy = float(np.dot(y, y))
+    r2 = 1.0 - float(np.dot(resid, resid)) / syy if syy > 0 else 0.0
+    tq = t_quantile(0.5 + confidence / 2, n - k)
+    return ElasticityEstimate(beta, se, beta - tq * se, beta + tq * se, r2, n, n_groups, confidence)
+
+
+def yield_elasticity_of_demand(price_elasticity: float, price_yield_elasticity: float) -> float:
+    """% change in demand per 1% relative change in yield."""
+    return price_elasticity * price_yield_elasticity
+
+
+def shrink_to_pooled(per_bond: dict[str, ElasticityEstimate],
+                     pooled: ElasticityEstimate) -> dict[str, tuple[float, float]]:
+    """Empirical-Bayes partial pooling of per-bond elasticities.
+
+    tau^2 (the between-bond variance of the true elasticities) uses the
+    DerSimonian-Laird estimator, which weights each bond by its precision and
+    so stays robust when standard errors differ a lot between bonds. Each bond
+    moves towards the pooled value with weight w_i = tau^2/(tau^2 + se_i^2).
+    A short-dated bond barely moves in price, so its noisy estimate is pulled
+    almost entirely to the pooled value. Returns {bond: (shrunk_value, w_i)}.
+    """
+    if not per_bond:
+        return {}
+    b = np.array([e.elasticity for e in per_bond.values()])
+    se2 = np.array([e.std_err ** 2 for e in per_bond.values()])
+    tau2 = 0.0
+    if b.size > 1 and np.all(se2 > 0):
+        w = 1.0 / se2
+        b_bar = float(np.sum(w * b) / np.sum(w))
+        q = float(np.sum(w * (b - b_bar) ** 2))
+        c = float(np.sum(w) - np.sum(w * w) / np.sum(w))
+        tau2 = max(0.0, (q - (b.size - 1)) / c) if c > 0 else 0.0
+    out = {}
+    for (k, e), s2 in zip(per_bond.items(), se2):
+        w = tau2 / (tau2 + s2) if tau2 + s2 > 0 else 0.0
+        out[k] = (w * e.elasticity + (1 - w) * pooled.elasticity, w)
+    return out

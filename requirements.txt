@@ -1,0 +1,10 @@
+# Fully pinned, including transitive dependencies. Installed with --no-deps so
+# nothing unpinned can enter the build; `pip check` then verifies consistency.
+numpy==2.5.2
+pytest==8.3.3
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+hypothesis==6.170.27
+sortedcontainers==2.4.0
+colorama==0.4.6 ; sys_platform == "win32"

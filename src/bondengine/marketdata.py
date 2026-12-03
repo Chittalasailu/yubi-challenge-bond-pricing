@@ -1,0 +1,126 @@
+"""Market quotes: parsing and validation.
+
+A bad quote is never priced silently. Each quote comes out either accepted
+(with its mid) or rejected with every reason that applies, so a downstream
+consumer can tell "no price" from "price of zero".
+"""
+from __future__ import annotations
+
+import csv
+import math
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+from .dates import parse_date
+
+QUOTE_TYPES = ("CLEAN_PRICE", "YIELD")
+
+
+@dataclass(frozen=True)
+class Quote:
+    bond_id: str
+    trade_date: date
+    quote_type: str
+    bid: float | None
+    ask: float | None
+    quantity: float = 0.0      # face amount traded / quoted
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class ValidationConfig:
+    as_of: date
+    max_staleness_days: int = 5
+    min_price: float = 1.0           # per 100 face
+    max_price: float = 500.0
+    min_yield: float = -0.10
+    max_yield: float = 2.0
+    max_relative_spread: float = 0.05  # (ask - bid) / mid on price quotes
+
+
+@dataclass
+class QuoteCheck:
+    quote: Quote | None
+    row: int
+    reasons: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    mid: float | None = None
+
+    @property
+    def ok(self) -> bool:
+        return not self.reasons and self.mid is not None
+
+
+def _num(raw: str | None) -> float | None:
+    if raw is None or str(raw).strip() == "":
+        return None
+    return float(raw)
+
+
+def parse_quote_row(row: dict[str, str]) -> Quote:
+    qt = (row.get("quote_type") or "CLEAN_PRICE").strip().upper()
+    return Quote(
+        bond_id=(row.get("bond_id") or "").strip(),
+        trade_date=parse_date(row.get("trade_date") or ""),
+        quote_type=qt,
+        bid=_num(row.get("bid")),
+        ask=_num(row.get("ask")),
+        quantity=_num(row.get("quantity")) or 0.0,
+        source=(row.get("source") or "").strip(),
+    )
+
+
+def load_quotes_csv(path: str | Path) -> list[QuoteCheck]:
+    """Parse every row. A row that fails to parse becomes a rejected check."""
+    out = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        for i, row in enumerate(csv.DictReader(fh), start=2):
+            try:
+                out.append(QuoteCheck(parse_quote_row(row), i))
+            except (ValueError, TypeError) as exc:
+                out.append(QuoteCheck(None, i, reasons=[f"unparseable row: {exc}"]))
+    return out
+
+
+def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> QuoteCheck:
+    q = check.quote
+    if q is None:
+        return check
+    r = check.reasons
+    if q.bond_id not in known_ids:
+        r.append(f"unknown bond_id {q.bond_id!r}")
+    if q.quote_type not in QUOTE_TYPES:
+        r.append(f"unknown quote_type {q.quote_type!r}")
+    if q.trade_date > cfg.as_of:
+        r.append(f"trade_date {q.trade_date} is after as-of {cfg.as_of}")
+    elif (cfg.as_of - q.trade_date).days > cfg.max_staleness_days:
+        r.append(f"stale quote ({(cfg.as_of - q.trade_date).days} days old)")
+    if q.quantity < 0 or not math.isfinite(q.quantity):
+        r.append("quantity must be a non-negative number")
+
+    sides = [s for s in (q.bid, q.ask) if s is not None]
+    if not sides:
+        r.append("no bid or ask")
+        return check
+    if any(not math.isfinite(s) for s in sides):
+        r.append("non-finite price/yield")
+        return check
+    is_price = q.quote_type == "CLEAN_PRICE"
+    lo, hi = (cfg.min_price, cfg.max_price) if is_price else (cfg.min_yield, cfg.max_yield)
+    for s in sides:
+        if not lo <= s <= hi:
+            r.append(f"value {s} outside sanity band [{lo}, {hi}]")
+    if q.bid is not None and q.ask is not None:
+        crossed = q.bid > q.ask if is_price else q.bid < q.ask   # bid yield sits above ask yield
+        if crossed:
+            r.append(f"crossed market bid={q.bid} ask={q.ask}")
+        mid = 0.5 * (q.bid + q.ask)
+        if is_price and mid > 0 and (q.ask - q.bid) / mid > cfg.max_relative_spread:
+            r.append(f"bid/ask spread {(q.ask - q.bid) / mid:.2%} too wide")
+    else:
+        mid = sides[0]
+        check.warnings.append("one-sided quote: mid taken from the available side")
+    if not r:
+        check.mid = mid
+    return check

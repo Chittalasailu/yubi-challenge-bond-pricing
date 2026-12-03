@@ -1,0 +1,186 @@
+[
+  {
+    "bond_id": "SYN-GSEC-718-2034",
+    "issuer": "Sovereign (synthetic)",
+    "issue_date": "2024-07-24",
+    "maturity_date": "2034-07-24",
+    "coupon_rate": "0.0718",
+    "frequency": 2,
+    "day_count": "30E/360",
+    "calendar": "IN",
+    "settlement_lag": 1,
+    "ex_coupon_days": 1,
+    "yield_convention": "STREET"
+  },
+  {
+    "bond_id": "SYN-NCD-785-2029",
+    "issuer": "Issuer A (synthetic)",
+    "issue_date": "2024-03-15",
+    "maturity_date": "2029-03-15",
+    "coupon_rate": "0.0785",
+    "frequency": 1,
+    "day_count": "ACT/ACT-SEBI",
+    "calendar": "IN",
+    "bdc": "FOLLOWING",
+    "maturity_bdc": "PRECEDING",
+    "adjust_final_accrual": true,
+    "yield_convention": "XIRR"
+  },
+  {
+    "bond_id": "SYN-AMORT-840-2030",
+    "issuer": "Issuer B (synthetic)",
+    "issue_date": "2025-06-30",
+    "maturity_date": "2030-06-30",
+    "coupon_rate": "0.0840",
+    "frequency": 4,
+    "day_count": "ACT/365F",
+    "calendar": "IN",
+    "eom": true,
+    "yield_convention": "XIRR",
+    "amortization": [
+      [
+        "2028-06-30",
+        "25"
+      ],
+      [
+        "2029-06-30",
+        "25"
+      ]
+    ]
+  },
+  {
+    "bond_id": "SYN-STEPUP-2031",
+    "issuer": "Issuer C (synthetic)",
+    "issue_date": "2023-09-01",
+    "maturity_date": "2031-09-01",
+    "coupon_rate": "0.0800",
+    "frequency": 2,
+    "day_count": "ACT/365F",
+    "calendar": "IN",
+    "coupon_steps": [
+      [
+        "2027-09-01",
+        "0.0850"
+      ],
+      [
+        "2029-09-01",
+        "0.0900"
+      ]
+    ]
+  },
+  {
+    "bond_id": "SYN-CALL-875-2033",
+    "issuer": "Issuer D (synthetic)",
+    "issue_date": "2023-11-20",
+    "maturity_date": "2033-11-20",
+    "coupon_rate": "0.0875",
+    "frequency": 1,
+    "day_count": "ACT/ACT-SEBI",
+    "calendar": "IN",
+    "yield_convention": "XIRR",
+    "call_schedule": [
+      [
+        "2028-11-20",
+        "100"
+      ],
+      [
+        "2030-11-20",
+        "100"
+      ]
+    ]
+  },
+  {
+    "bond_id": "SYN-ZCB-2028",
+    "issuer": "Issuer E (synthetic)",
+    "issue_date": "2025-01-10",
+    "maturity_date": "2028-01-10",
+    "coupon_rate": "0",
+    "frequency": 0,
+    "day_count": "ACT/365F",
+    "yield_frequency": 1,
+    "calendar": "IN"
+  },
+  {
+    "bond_id": "SYN-LONGSTUB-2032",
+    "issuer": "Issuer F (synthetic)",
+    "issue_date": "2025-05-05",
+    "maturity_date": "2032-11-15",
+    "coupon_rate": "0.0725",
+    "frequency": 2,
+    "day_count": "ACT/ACT-ICMA",
+    "stub": "LONG_FRONT",
+    "calendar": "IN"
+  },
+  {
+    "bond_id": "SYN-EOM-FEB-2036",
+    "issuer": "Issuer G (synthetic)",
+    "issue_date": "2025-08-31",
+    "maturity_date": "2036-02-29",
+    "coupon_rate": "0.0690",
+    "frequency": 2,
+    "day_count": "30/360",
+    "eom": true,
+    "calendar": "WEEKENDS"
+  },
+  {
+    "bond_id": "SYN-MONTHLY-925-2027",
+    "issuer": "Issuer H (synthetic)",
+    "issue_date": "2024-12-15",
+    "maturity_date": "2027-12-15",
+    "coupon_rate": "0.0925",
+    "frequency": 12,
+    "day_count": "ACT/365F",
+    "calendar": "IN",
+    "yield_convention": "XIRR"
+  },
+  {
+    "bond_id": "SYN-ACT360-2030",
+    "issuer": "Issuer J (synthetic)",
+    "issue_date": "2025-06-30",
+    "maturity_date": "2030-06-30",
+    "coupon_rate": "0.0550",
+    "frequency": 2,
+    "day_count": "ACT/360",
+    "bdc": "MODIFIED_FOLLOWING",
+    "maturity_bdc": "MODIFIED_FOLLOWING",
+    "calendar": "WEEKENDS",
+    "settlement_lag": 2
+  },
+  {
+    "bond_id": "SYN-ISDA-BACKSTUB-2035",
+    "issuer": "Issuer K (synthetic)",
+    "issue_date": "2025-04-10",
+    "maturity_date": "2035-01-31",
+    "coupon_rate": "0.0705",
+    "frequency": 1,
+    "day_count": "ACT/ACT-ISDA",
+    "stub": "SHORT_BACK",
+    "calendar": "IN"
+  },
+  {
+    "bond_id": "SYN-FINAL-PERIOD-2027",
+    "issuer": "Issuer L (synthetic)",
+    "issue_date": "2022-02-15",
+    "maturity_date": "2027-02-15",
+    "coupon_rate": "0.0610",
+    "frequency": 2,
+    "day_count": "30E/360-ISDA",
+    "calendar": "IN"
+  },
+  {
+    "bond_id": "SYN-BAD-DATES",
+    "issue_date": "2030-01-01",
+    "maturity_date": "2025-01-01",
+    "coupon_rate": "0.07",
+    "frequency": 2,
+    "day_count": "ACT/365F"
+  },
+  {
+    "bond_id": "SYN-BAD-CONVENTION",
+    "issue_date": "2024-01-01",
+    "maturity_date": "2029-01-01",
+    "coupon_rate": "0.07",
+    "frequency": 2,
+    "day_count": "ACT/999"
+  }
+]

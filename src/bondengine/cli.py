@@ -1,0 +1,119 @@
+"""Command-line entry point: ``python -m bondengine <command>``."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from .bench import format_report, run_benchmark
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from .engine import run_pipeline
+
+    t0 = time.perf_counter()
+    res = run_pipeline(args.data, args.out)
+    elapsed = time.perf_counter() - t0
+    s = res["summary"]
+    print(f"== Pricing run (as of {s['as_of']}) ==")
+    print(f"term sheets loaded {s['term_sheets_loaded']}, rejected {s['term_sheets_rejected']}; "
+          f"quotes priced {s['quotes_priced']}, rejected {s['quotes_rejected']}; "
+          f"curve pillars {s['curve_pillars']}; elapsed {elapsed:.2f} s")
+    hdr = f"{'bond':<24}{'settle':>12}{'clean':>11}{'accrued':>10}{'YTM %':>9}{'YTW %':>9}" \
+          f"{'ModDur':>8}{'DV01':>8}{'Z bp':>8}{'eD(y)':>8}"
+    print(hdr)
+    print("-" * len(hdr))
+    for r in res["priced"]:
+        zs = r.get("z_spread")
+        ed = r.get("demand_elasticity_yield")
+        print(f"{r['bond_id']:<24}{r['settlement']:>12}{r['clean_mid']:>11.4f}{r['accrued']:>10.4f}"
+              f"{r['ytm'] * 100:>9.4f}{r['ytw'] * 100:>9.4f}{r['modified_duration']:>8.3f}"
+              f"{r['dv01']:>8.4f}{'' if zs is None else f'{zs * 1e4:.1f}':>8}"
+              f"{'' if ed is None else f'{ed:.2f}':>8}")
+    if res["rejections"]:
+        print("\nRejected inputs:")
+        for r in res["rejections"]:
+            print(f"  {r['bond_id'] or '?':<24}{r['stage']:<18}{r['reason']}")
+    print(f"\noutputs written to {Path(args.out).resolve()}")
+    if not args.no_bench:
+        print(f"\n== Benchmark ({args.bench_n:,} random bonds, seed {args.seed}) ==")
+        print(format_report(run_benchmark(args.bench_n, args.seed)))
+    return 0
+
+
+def _cmd_bench(args: argparse.Namespace) -> int:
+    rep = run_benchmark(args.n, args.seed)
+    print(format_report(rep))
+    if args.json:
+        Path(args.json).write_text(json.dumps(rep, indent=2), encoding="utf-8")
+    return 0
+
+
+def _cmd_price(args: argparse.Namespace) -> int:
+    from .server import handle_price
+
+    payload = {"term_sheet": json.loads(Path(args.term_sheet).read_text(encoding="utf-8")),
+               "settlement_date": args.settle}
+    if args.yld is not None:
+        payload["yield"] = args.yld
+    if args.price is not None:
+        payload["clean_price"] = args.price
+    print(json.dumps(handle_price(payload), indent=2))
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .server import make_server
+
+    srv = make_server(args.host, args.port)
+    print(f"serving on http://{args.host}:{args.port}  (POST /v1/price, GET /healthz)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="bondengine", description="Deterministic bond pricing engine")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="price the sample book end to end, then benchmark")
+    r.add_argument("--data", default="data/sample")
+    r.add_argument("--out", default="out")
+    r.add_argument("--no-bench", action="store_true")
+    r.add_argument("--bench-n", type=int, default=10_000)
+    r.add_argument("--seed", type=int, default=7)
+    r.set_defaults(fn=_cmd_run)
+
+    b = sub.add_parser("bench", help="throughput / latency benchmark")
+    b.add_argument("--n", type=int, default=100_000)
+    b.add_argument("--seed", type=int, default=7)
+    b.add_argument("--json")
+    b.set_defaults(fn=_cmd_bench)
+
+    p = sub.add_parser("price", help="price one bond from a term-sheet JSON file")
+    p.add_argument("--term-sheet", required=True)
+    p.add_argument("--settle", required=True)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--yield", dest="yld", type=float)
+    g.add_argument("--price", type=float)
+    p.set_defaults(fn=_cmd_price)
+
+    s = sub.add_parser("serve", help="run the JSON pricing API")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8080)
+    s.set_defaults(fn=_cmd_serve)
+
+    args = ap.parse_args(argv)
+    try:
+        return args.fn(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

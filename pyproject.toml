@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools==75.6.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bondengine"
+version = "1.0.0"
+description = "Deterministic, high-precision bond pricing engine"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = ["numpy==2.5.2"]
+
+[project.optional-dependencies]
+test = ["pytest==8.3.3", "hypothesis==6.170.27"]
+
+[project.scripts]
+bondengine = "bondengine.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-q -p no:cacheprovider"
