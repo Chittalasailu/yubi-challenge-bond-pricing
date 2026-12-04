@@ -1,5 +1,7 @@
 # Bond Pricing Engine (Yubi Campus Challenge, Problem 1)
 
+[![make run (Docker)](https://github.com/Chittalasailu/yubi-challenge-bond-pricing/actions/workflows/docker.yml/badge.svg)](https://github.com/Chittalasailu/yubi-challenge-bond-pricing/actions/workflows/docker.yml) [![tests (Linux, macOS, Windows)](https://github.com/Chittalasailu/yubi-challenge-bond-pricing/actions/workflows/tests.yml/badge.svg)](https://github.com/Chittalasailu/yubi-challenge-bond-pricing/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A deterministic fixed-income pricing engine. It reads term sheets and market quotes, builds coupon schedules under real market conventions, and returns price, yield, accrued interest, risk measures, Z-spread and a demand-elasticity estimate for every bond. It has a scalar path for single requests and a vectorised path for whole books.
 
 ## Run it (one command)
@@ -23,7 +25,7 @@ On the development laptop, a slow machine (see SUBMISSION §6), a fresh clone ra
 
 Other targets: `make test`, `make stress` (3,000 random bonds per property), `make bench` (100k bonds), `make serve` (HTTP API on port 8080). `PYTHONPATH=src python scripts/time_run.py 2000` times the end-to-end `run` on a random book against the vector kernel.
 
-A GitHub Actions workflow (`.github/workflows/docker.yml`) runs `make run` on Ubuntu for every push, so each commit's Docker build, in-image test suite and sample run are checked on a clean machine.
+Two GitHub Actions workflows check every push on clean machines: `docker.yml` runs `make run` on Ubuntu (Docker build, in-image test suite, sample run), and `tests.yml` runs the no-Docker scripts natively, `./run.sh` on Ubuntu and macOS and `.un.ps1` on Windows.
 
 Pinning: the base image is pinned by digest, every package in `requirements.txt` (transitive ones included) is pinned to one version with the sha256 of each published file, and every install runs `pip install --no-deps --require-hashes` followed by `pip check` in the image. The CI action is pinned to a commit. A test checks all three.
 
@@ -36,8 +38,8 @@ Pinning: the base image is pinned by digest, every package in `requirements.txt`
 | Business days | Following, Modified Following, Preceding, Modified Preceding, Unadjusted; weekend sets, fixed-date annual holidays (rule-based, any year), dated holidays from CSV, joint calendars (`IN+WEEKENDS`) |
 | Term-sheet features | settlement lag, ex-coupon (record-date) windows (when the payment also repays principal, the negative accrued is on the notional the buyer keeps), amortisation, step-up coupons (a step inside a period applies from its date: the old rate accrues before it, the new rate after), call schedules (yield/price to worst), redemption premium, SEBI rule for maturity on a holiday (pay on the previous business day, accrue to the payment date) |
 | Yield conventions | Street (ICMA periodic compounding with a fractional first period) and XIRR (annual compounding on actual payment dates, the Indian corporate-bond quote basis) |
-| Analytics | clean/dirty price, exact accrued interest, YTM, YTW, Macaulay/modified duration, convexity, DV01, price-yield elasticity, Z-spread over a bootstrapped curve |
-| Demand | price elasticity of demand from trade prints (within-bond OLS, HC1 robust errors, t intervals), partial pooling across bonds, conversion to yield elasticity of demand; a print far from its bond's median price is rejected before fitting, and a positive elasticity is reported as a warning |
+| Analytics | clean/dirty price, exact accrued interest, YTM, YTW, Macaulay/modified duration, convexity, DV01, price-yield elasticity, Z-spread over a bootstrapped curve (discounted from the curve date with forward rates, so a T+1 settlement does not shift the curve) |
+| Demand | price elasticity of demand from trade prints (within-bond OLS, HC1 robust errors, t intervals), partial pooling across bonds, conversion to yield elasticity of demand; two-stage least squares (IV) when trades carry an instrument, which removes the simultaneity bias of OLS (prices respond to demand), with the first-stage F reported; a print far from its bond's median price is rejected before fitting, and a positive elasticity or a weak instrument is reported as a warning |
 | Market data | validation with a reason for every rejection: crossed, stale, future-dated, one-sided (a mid needs both sides), too wide, out of band, non-finite, unknown bond, unparseable row |
 
 ## Architecture and execution flow
@@ -54,7 +56,7 @@ flowchart LR
     PROF --> K1[pricing.py scalar kernel<br/>bracketed Newton]
     PROF --> K2[batch.py vector kernel<br/>ragged arrays]
     CRV[curve.csv] --> BOOT[ZeroCurve.bootstrap] --> ZS[z_spread]
-    TR[trades.csv] --> EL[elasticity: FE-OLS + partial pooling]
+    TR[trades.csv] --> EL[elasticity: FE IV or OLS + partial pooling]
     K1 --> OUT[pricing.csv / summary.json]
     ZS --> OUT
     EL --> OUT
@@ -90,8 +92,8 @@ src/bondengine/
 
 * `term_sheets.json`: a list of term sheets. Required fields: `bond_id`, `issue_date`, `maturity_date`, `frequency`, `day_count`, and `coupon_rate` (decimal string) unless `frequency` is 0. Optional: `face_value`, `redemption`, `bdc`, `maturity_bdc`, `calendar`, `settlement_lag`, `ex_coupon_days`, `stub`, `eom`, `yield_convention`, `yield_frequency`, `adjust_final_accrual`, `coupon_steps`, `amortization`, `call_schedule` (each a list of `[date, value]`).
 * `quotes.csv`: `bond_id,trade_date,quote_type(CLEAN_PRICE|YIELD),bid,ask,quantity,source`. Prices are per 100 of outstanding notional and `quantity` is original face, so an amortised bond settles on `quantity × outstanding / face`. For callable bonds, a `YIELD` quote is read as a yield to worst, and `bid_yield`/`ask_yield` are yields to worst. `quote_type` is required: a blank one is rejected rather than guessed. A row that repeats an earlier quote exactly (same bond, date, type, bid, ask, quantity and source) is rejected as `duplicate of quote row N`, so its settlement is not counted twice; the same bond quoted by two sources is two quotes.
-* `curve.csv`: `kind(ZERO|PAR),tenor_years,rate,frequency`
-* `trades.csv`: `bond_id,price,quantity` (other columns are ignored). Before fitting, a print is rejected when its price is outside the price band, more than `max_trade_price_deviation` (default 15%) from the bond's median trade price, or more than `max_trade_price_mads` (default 10) robust standard deviations of log price from it: one mistyped price would otherwise set the slope for its bond and, through pooling, move every bond's elasticity.
+* `curve.csv`: `kind(ZERO|PAR),tenor_years,rate,frequency`. A PAR instrument whose tenor is not a whole number of coupon periods has a short first period, which pays only for the time it covers (a 2.25-year semi-annual par bond pays 0.25 years of coupon first).
+* `trades.csv`: `bond_id,price,quantity`, optionally `instrument` (other columns are ignored). An instrument is something that moves the price but not demand itself, such as the change in the benchmark yield behind the print; with it, elasticity is estimated by IV, and without it by OLS, with a warning that OLS is biased where prices respond to demand. When the column is there, every row needs a number in it. Before fitting, a print is rejected when its price is outside the price band, or more than `max_trade_price_mads` (default 8) robust standard deviations of log price from the bond's median, or (a backstop for bonds whose prints mostly repeat one price) more than `max_trade_price_deviation` (default 400%, five times or a fifth of the median) away. One mistyped price would otherwise set the slope for its bond and, through pooling, move every bond's elasticity. The defaults come from `scripts/screen_study.py`: on 220,097 simulated clean prints across durations 0.1–20 years and yield volatilities of 10–100 bp they rejected none, and they caught every decimal-shift error. A fixed 15% band, by contrast, wrongly rejected 5% of the prints of long, volatile bonds.
 * `config.json`: `as_of` plus the validation thresholds (price band, yield band, staleness, `max_relative_spread` for price quotes, `max_yield_spread` for yield quotes, and the two trade-print screens above). It is checked before anything is priced: an unknown or misspelt setting, a number written as text, a negative staleness, a non-positive spread limit or an upside-down band stops the run with a one-line `error: config.json: ...` and exit code 2.
 * `holidays_<CAL>.csv` (e.g. `holidays_IN.csv`): optional dated holidays added to that calendar for this run only. `run`, `price` and `serve` all read them from the same `--data` folder, so the batch and the API agree on business days. The file needs a `date` column (any case, any position; other columns are ignored, rows starting with `#` are comments). A file without one, or a row with a missing or malformed date, stops the run with an error naming the file and line: dropping holidays silently would move settlement dates. A file for a calendar that is not built in (`holidays_NSE.csv`) defines it: Saturday/Sunday weekends plus those dates, usable as `"calendar": "NSE"`.
 
@@ -99,7 +101,7 @@ All input files are read as UTF-8, with or without the byte-order mark that Exce
 
 ## Outputs (`out/`)
 
-`pricing.csv` (one row per accepted quote), `rejections.csv` (every rejected term sheet, quote and trade row, with its reason, ordered by bond, stage and row number), `elasticity.json` (with a `warnings` list: positive elasticities, and bonds that fall back to the pooled value), `summary.json`. The same inputs always produce byte-identical files: rows are sorted, there are no timestamps, and floats use round-trip formatting. A test checks this.
+`pricing.csv` (one row per accepted quote), `rejections.csv` (every rejected term sheet, quote and trade row, with its reason, ordered by bond, stage and row number), `elasticity.json` (each estimate with its `method`, IV or OLS, and for IV the `first_stage_f` and the `ols_elasticity` it replaces; a `warnings` list: positive elasticities, weak instruments, OLS without an instrument, and bonds that fall back to the pooled value), `summary.json`. The same inputs always produce byte-identical files: rows are sorted, there are no timestamps, and floats use round-trip formatting. A test checks this.
 
 In `rejections.csv`, `stage` says where the input failed (`term_sheet`, `curve`, `quote row N`, `pricing row N`, `trades row N`), and N is the line number in that file, counting the header as line 1.
 
@@ -114,7 +116,7 @@ In `rejections.csv`, `stage` says where the input failed (`term_sheet`, `curve`,
 | `macaulay_duration`, `modified_duration`, `convexity` | in years, years, years² |
 | `dv01` | price change per 100 for a 1 bp fall in yield |
 | `price_yield_elasticity` | (dP/P) / (dy/y) |
-| `z_spread` | continuously compounded spread over the bootstrapped curve (blank without a usable curve) |
+| `z_spread` | continuously compounded spread over the bootstrapped curve, which starts at `as_of` (blank without a usable curve) |
 | `demand_elasticity_price`, `demand_elasticity_yield` | % change in traded quantity for a 1% change in price, and in yield |
 | `ex_coupon`, `convention` | `True` inside the record-date window; `STREET` or `XIRR` |
 | `quantity`, `settlement_amount` | original face traded; cash to settle in rupees, exact and rounded once to the paisa |
@@ -153,7 +155,7 @@ Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 286 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 304 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py
 ```
 
@@ -169,4 +171,9 @@ The suite has these kinds of test:
 * **Data intake (`tests/test_data_intake.py`):** the holiday `date` column is found whatever its case or position, a holiday file without one is an error rather than an empty list, a bad holiday row names its file and line, a holiday file defines a new market's calendar, duplicate quote rows are priced once, a blank `quote_type` is refused, and only `YYYY-MM-DD` dates are accepted, with the field named in the error.
 * **Limits and config (`tests/test_limits_and_config.py`):** each kind of bad `config.json` is a one-line error, the schedule cap error gives the dates and the limit, connections over the cap are closed and the slot comes back, pricing over the cap waits and then gets 503 with `Retry-After`, an oversized body always gets its 413 (the refused body is drained first, so the client never sees a connection reset), and every requirement, the base image and the CI action are pinned by hash.
 * **Review fixes (`tests/test_review_fixes.py`):** an ex-coupon payment that repays principal is rebated on the notional the buyer keeps, the API's listen queue holds a burst of 64 connections, one mistyped trade price is rejected and leaves every elasticity unchanged, positive elasticities are warned about in `elasticity.json`, `summary.json` and the CLI, one-sided quotes are rejected, a mid-period coupon step applies from its date, month-end 30/360 bonds pay equal coupons, and non-UTF-8, empty, misheaded or ragged CSV files and broken JSON are reported with their file and line.
+* **Former known limits (`tests/test_known_limits.py`):** a stub PAR rate taken from a flat curve bootstraps back to that flat curve (the old full-coupon stub did not), the Z-spread is discounted from the curve date with forward rates, IV recovers the true elasticity where OLS is biased (and its 95% interval covers 92–98% of the time), a useless instrument is flagged weak, the sample book is fitted by IV, and the screen's defaults reject no clean simulated print but every decimal shift.
 * **Adversarial inputs (`tests/test_adversarial_inputs.py`):** files saved with a byte-order mark give byte-identical outputs, a par rate that cannot be fitted raises instead of looping, a bad curve costs only the Z-spread, stalled API clients get a 408 or a closed connection within the timeout, a client that resets mid-request leaves no traceback, the batch run refuses out-of-band implied prices and yields, and a missing input file is a one-line error with exit code 2.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

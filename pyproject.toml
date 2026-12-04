@@ -7,6 +7,7 @@ name = "bondengine"
 version = "1.0.0"
 description = "Deterministic, high-precision bond pricing engine"
 readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.12,<3.14"   # numpy 2.5.2 needs Python 3.12+
 dependencies = ["numpy==2.5.2"]
 
