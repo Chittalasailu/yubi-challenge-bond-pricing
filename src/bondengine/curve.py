@@ -74,6 +74,22 @@ class CurveInstrument:
         n = math.ceil(self.tenor * self.frequency - 1e-9)
         return [self.tenor - j / self.frequency for j in range(n - 1, -1, -1)]
 
+    def cash_flows(self) -> tuple[np.ndarray, np.ndarray]:
+        """Times and amounts (per 1 of face) of a PAR instrument issued today.
+
+        Coupons run back from the tenor in steps of 1/frequency. When the
+        tenor is not a whole number of periods, the first period is a short
+        stub and pays only for the time it covers, rate * t1, not a full
+        rate / frequency: a 2.25-year semi-annual par bond pays 0.25 years of
+        coupon at 0.25 years, then full coupons.
+        """
+        t = np.array(self.coupon_times())
+        a = np.full(t.size, self.rate / self.frequency)
+        if t[0] < 1.0 / self.frequency - 1e-9:
+            a[0] = self.rate * t[0]
+        a[-1] += 1.0
+        return t, a
+
 
 class ZeroCurve:
     def __init__(self, times, log_dfs):
@@ -122,11 +138,11 @@ class ZeroCurve:
                 logs.append(-inst.tenor * math.log1p(inst.rate))
                 continue
 
-            def residual(x: float, inst=inst) -> float:
-                c = cls(times + [inst.tenor], logs + [x])
-                ts = np.array(inst.coupon_times())
-                dfs = c.df(ts)
-                return float(inst.rate / inst.frequency * dfs.sum() + dfs[-1] - 1.0)
+            ts, amts = inst.cash_flows()
+
+            def residual(x: float, ts=ts, amts=amts, tenor=inst.tenor) -> float:
+                c = cls(times + [tenor], logs + [x])
+                return float(np.dot(amts, c.df(ts)) - 1.0)
 
             guess = -inst.tenor * math.log1p(inst.rate)
             lo, hi = guess - 1.0, guess + 1.0
@@ -154,9 +170,8 @@ class ZeroCurve:
     def reprice(self, inst: CurveInstrument) -> float:
         if inst.kind == "ZERO":
             return float(self.df(inst.tenor)) * (1 + inst.rate) ** inst.tenor
-        ts = np.array(inst.coupon_times())
-        dfs = self.df(ts)
-        return float(inst.rate / inst.frequency * dfs.sum() + dfs[-1])
+        ts, amts = inst.cash_flows()
+        return float(np.dot(amts, self.df(ts)))
 
 
 def load_curve_csv(path: str | Path) -> ZeroCurve:
@@ -188,16 +203,29 @@ def _field(row: dict, name: str, kind: type, default: int | None = None):
         raise ValueError(f"{name} {raw!r} is not {'a whole number' if kind is int else 'a number'}") from None
 
 
-def curve_dirty_price(curve: ZeroCurve, pay_years, amounts, z: float) -> float:
+def curve_dirty_price(curve: ZeroCurve, pay_years, amounts, z: float, origin: float = 0.0) -> float:
+    """Value at settlement of cash flows ``pay_years`` after settlement, discounted on the curve plus z.
+
+    ``origin`` is the settlement date's time on the curve (years after the
+    curve date). Each flow is discounted with the curve's forward discount
+    factor from settlement to its payment, df(origin + t) / df(origin), and
+    the spread over the same interval.
+    """
     t = np.asarray(pay_years, dtype=float)
     a = np.asarray(amounts, dtype=float)
-    return float(np.sum(a * curve.df(t) * np.exp(-z * t)))
+    fwd = curve.df(origin + t) / float(curve.df(origin))
+    return float(np.sum(a * fwd * np.exp(-z * t)))
 
 
-def z_spread(bond: Bond, curve: ZeroCurve, settle, clean_price: float) -> float:
+def z_spread(bond: Bond, curve: ZeroCurve, settle, clean_price: float, curve_date=None) -> float:
     """Continuously compounded spread over the curve that reproduces the dirty price.
 
-    Curve times are measured from the settlement date (ACT/365F).
+    The curve's times start at ``curve_date`` (the run's as-of date). A bond
+    that settles later, T+1 say, is discounted from settlement with the
+    curve's forward rates, df(t_pay) / df(t_settle), not by restarting the
+    curve at settlement, which would shift every pillar by the settlement
+    lag. Without a curve date, or for a quote settling before it, the curve
+    is read from the settlement date. Times are ACT/365F.
     """
     prof = bond.profile(settle)
     target = clean_price + prof.accrued
@@ -205,7 +233,8 @@ def z_spread(bond: Bond, curve: ZeroCurve, settle, clean_price: float) -> float:
         raise PricingError("dirty price must be positive")
     if max(prof.pay_years) <= 0:
         raise PricingError("no future cash flows for spread")
-    fn = lambda z: curve_dirty_price(curve, prof.pay_years, prof.amounts, z) - target  # noqa: E731
+    origin = max((settle - curve_date).days, 0) / 365.0 if curve_date is not None else 0.0
+    fn = lambda z: curve_dirty_price(curve, prof.pay_years, prof.amounts, z, origin) - target  # noqa: E731
     lo, hi = -0.05, 0.05
     for _ in range(60):
         if fn(lo) > 0:

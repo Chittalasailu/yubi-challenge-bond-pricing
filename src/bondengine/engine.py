@@ -175,7 +175,8 @@ def _side_yield(bond: Bond, settle: date, qt: str, value: float | None) -> float
     return solve(bond, settle, value).yield_
 
 
-def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None) -> dict:
+def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None,
+                curve_date: date | None = None) -> dict:
     q = chk.quote
     settle = bond.settlement_date(q.trade_date)
     prof = bond.profile(settle)                      # maturity workout: exact accrued, outstanding
@@ -192,7 +193,7 @@ def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None) -> dict:
         clean_exact = _exact(worst.clean)
     dirty_exact = clean_exact + prof.accrued_exact
     clean = float(clean_exact)
-    zs = z_spread(bond, curve, settle, clean) if curve is not None else None
+    zs = z_spread(bond, curve, settle, clean, curve_date) if curve is not None else None
     outstanding_factor = prof.outstanding / Fraction(bond.ts.face_value)
     return {
         "bond_id": bond.bond_id, "status": "OK", "trade_date": str(q.trade_date),
@@ -297,7 +298,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
                                      "reason": "; ".join(chk.reasons)})
             continue
         try:
-            row = price_quote(universe.bonds[ident], chk, curve)
+            row = price_quote(universe.bonds[ident], chk, curve, as_of)
             _check_implied(row, vcfg)
         except INPUT_ERRORS as exc:   # one bad bond never stops the book
             quote_rejections.append({"bond_id": ident, "stage": f"pricing row {chk.row}",

@@ -90,10 +90,10 @@ def test_one_bad_term_sheet_never_stops_the_book(sample_dir, tmp_path):
 def test_overflow_while_pricing_is_a_rejection_not_a_crash(sample_dir, tmp_path, monkeypatch):
     real = engine.price_quote
 
-    def flaky(bond, chk, curve):
+    def flaky(bond, *args):
         if bond.bond_id == "SYN-ZCB-2028":
             raise OverflowError("date value out of range")
-        return real(bond, chk, curve)
+        return real(bond, *args)
 
     monkeypatch.setattr(engine, "price_quote", flaky)
     res = run_pipeline(sample_dir, tmp_path / "out")
