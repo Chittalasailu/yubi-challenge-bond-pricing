@@ -46,8 +46,9 @@ class ValidationConfig:
     max_yield: float = YIELD_BAND[1]
     max_relative_spread: float = 0.05  # (ask - bid) / mid on price quotes
     max_yield_spread: float = 0.005    # bid yield - ask yield on yield quotes (50 bp)
-    max_trade_price_deviation: float = 0.15   # trade print vs the bond's median trade price (relative)
-    max_trade_price_mads: float = 10.0        # same, in robust standard deviations of log price
+    # Trade-print screen (see scripts/screen_study.py for where these come from):
+    max_trade_price_mads: float = 8.0         # robust standard deviations of log price from the bond's median
+    max_trade_price_deviation: float = 4.0    # backstop: five times, or a fifth of, the median price
 
     def __post_init__(self) -> None:
         # Checked up front: a threshold given as text, or a band that is upside
