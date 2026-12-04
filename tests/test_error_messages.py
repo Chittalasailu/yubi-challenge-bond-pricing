@@ -42,7 +42,8 @@ def test_quote_errors_name_the_side_and_the_field(sample_dir, tmp_path):
     reasons = [r["reason"] for r in run_pipeline(data, tmp_path / "out")["rejections"]]
     assert "unparseable row: ask 'abc' is not a number" in reasons
     assert "unparseable row: trade_date 'not-a-date' is not a YYYY-MM-DD date" in reasons
-    assert "bid price -5.0 outside sanity band [1.0, 500.0]" in reasons
+    assert ("bid price -5.0 outside sanity band [1.0, 500.0]; "
+            "one-sided quote (bid only): a two-sided market is needed for a mid") in reasons
     assert any(r.startswith("bid yield 8.0 outside sanity band") and "0.08 means 8%" in r for r in reasons)
 
 

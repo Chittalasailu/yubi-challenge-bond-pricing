@@ -291,30 +291,47 @@ class Bond:
         self._notional = tuple(notionals)
         self._principal = tuple(principals)
 
-        # Coupon rate per period (step-ups apply to periods starting on/after the step date).
+        # Coupon rates. A step date applies from that date: a step inside a
+        # period splits its accrual, the old rate before the date and the new
+        # rate from it.
         rates = [Fraction(ts.coupon_rate)] + [Fraction(r) for _, r in ts.coupon_steps]
         rates_f = [float(r) for r in rates]
-        step_dates = [d for d, _ in ts.coupon_steps]
-        self._rate_idx = tuple(bisect.bisect_right(step_dates, s) for s in self._starts)
+        self._step_dates = [d for d, _ in ts.coupon_steps]
+        self._rate_idx = tuple(bisect.bisect_right(self._step_dates, s) for s in self._starts)
         self._rates = rates
+        self._split = tuple(any(a < d < b for d in self._step_dates) for a, b in zip(self._starts, self._ends))
+
+        # ACT/ACT-ICMA accrues on the notional grid in every period. In the
+        # 30/360 family a regular period (both ends on the grid, one period
+        # apart) pays exactly rate / frequency, as the market pays it: by day
+        # count alone a month-end bond would pay 178 and 183 days
+        # (Aug 31 -> Feb 28 -> Aug 31) on alternate coupons. Accrued interest
+        # inside such a period stays 30/360 days / 360, capped at the coupon.
+        # Stubs keep the plain 30/360 day count.
+        self._icma = ts.day_count is DayCount.ACT_ACT_ICMA and self.coupon_grid is not None
+        if self.coupon_grid is not None and (self._icma or ts.day_count.is_thirty):
+            pos = self.coupon_grid.positions([self._starts[0]] + self._ends, exact=False)
+            on_grid = [self._icma or (pos[i] == round(pos[i]) and pos[i + 1] - pos[i] == 1.0) for i in range(n)]
+        else:
+            pos, on_grid = None, [False] * n
+        self._fixed_coupon = tuple(g and not self._icma for g in on_grid)
 
         # Double-precision cash flows.
-        if ts.day_count is DayCount.ACT_ACT_ICMA and self.coupon_grid is not None:
-            pos = self.coupon_grid.positions([self._starts[0]] + self._ends, exact=False)
-            per_year = self.coupon_grid.months / 12
-            yfs = [(pos[i + 1] - pos[i]) * per_year for i in range(n)]
-        elif ts.frequency == 0:
+        per_year = self.coupon_grid.months / 12 if self.coupon_grid is not None else 0.0
+        if ts.frequency == 0:
             yfs = [0.0] * n
         else:
-            yfs = [year_fraction_float(ts.day_count, a, b, ref_end=b, maturity=ts.maturity_date)
-                   for a, b in zip(self._starts, self._ends)]
+            yfs = [(pos[i + 1] - pos[i]) * per_year if on_grid[i] else
+                   year_fraction_float(ts.day_count, a, b, ref_end=b, maturity=ts.maturity_date)
+                   for i, (a, b) in enumerate(zip(self._starts, self._ends))]
         notional_f, principal_f, prev, prev_f = [], [], None, 0.0
         for x, pr in zip(notionals, principals):
             if x is not prev:
                 prev, prev_f = x, float(x)
             notional_f.append(prev_f)
             principal_f.append(float(pr) if pr else 0.0)
-        self._amount_f = tuple(notional_f[i] * rates_f[self._rate_idx[i]] * yfs[i] + principal_f[i]
+        self._amount_f = tuple((float(self._interest_exact(i)) if self._split[i] else
+                                notional_f[i] * rates_f[self._rate_idx[i]] * yfs[i]) + principal_f[i]
                                for i in range(n))
         self._end_pos = tuple(self.yield_grid.positions(self._ends, exact=False))
         self._ex_dates = tuple(
@@ -334,28 +351,51 @@ class Bond:
         return self.ts.bond_id
 
     # ---------------------------------------------------------------- accrual
-    def _yf(self, start: date, end: date, period_end: date) -> Fraction:
+    def _yf(self, i: int, start: date, end: date, grid: bool = False) -> Fraction:
+        """Year fraction of [start, end] inside period i: on the notional grid (ICMA, or when
+        ``grid``), else by the day count."""
         ts = self.ts
         if ts.frequency == 0:
             return Fraction(0)
-        if ts.day_count is DayCount.ACT_ACT_ICMA:
+        if grid or self._icma:
             return self.coupon_grid.year_fraction(start, end)
-        return year_fraction(ts.day_count, start, end, ref_end=period_end, maturity=ts.maturity_date)
+        return year_fraction(ts.day_count, start, end, ref_end=self._ends[i], maturity=ts.maturity_date)
+
+    def _rate_years(self, i: int, upto: date, grid: bool = False) -> Fraction:
+        """Sum of rate * year fraction over [accrual start, upto] of period i, split at step dates."""
+        start, end = self._starts[i], self._ends[i]
+        if not self._split[i]:
+            return self._rates[self._rate_idx[i]] * self._yf(i, start, upto, grid)
+        cuts = [start] + [d for d in self._step_dates if start < d < end] + [end]
+        total = Fraction(0)
+        for a, b in zip(cuts, cuts[1:]):
+            if a >= upto:
+                break
+            total += self._rates[bisect.bisect_right(self._step_dates, a)] * self._yf(i, a, min(b, upto), grid)
+        return total
 
     def _interest_exact(self, i: int, upto: date | None = None) -> Fraction:
+        """Exact interest of period i on its notional, from accrual start to ``upto`` (default: the end)."""
         end = self._ends[i]
-        yf = self._yf(self._starts[i], end if upto is None else upto, end)
-        return self._notional[i] * self._rates[self._rate_idx[i]] * yf
+        upto = end if upto is None else upto
+        if self._fixed_coupon[i]:        # 30/360 regular period: coupon is rate / frequency
+            full = self._rate_years(i, end, grid=True)
+            part = full if upto == end else min(self._rate_years(i, upto), full)
+            return self._notional[i] * part
+        return self._notional[i] * self._rate_years(i, upto)
 
     @cached_property
     def cashflows(self) -> tuple[CashFlow, ...]:
         """Exact (rational) cash-flow schedule."""
         out = []
         for i, p in enumerate(self.periods):
-            yf = self._yf(p.accrual_start, p.accrual_end, p.accrual_end)
+            yf = self._yf(i, p.accrual_start, p.accrual_end, grid=self._fixed_coupon[i])
+            interest = self._interest_exact(i)
             rate = self._rates[self._rate_idx[i]]
+            if self._split[i] and yf:
+                rate = interest / (self._notional[i] * yf)   # the period's average rate across the step
             out.append(CashFlow(p.accrual_start, p.accrual_end, p.payment_date, self._notional[i], rate, yf,
-                                self._notional[i] * rate * yf, self._principal[i]))
+                                interest, self._principal[i]))
         return tuple(out)
 
     def settlement_date(self, trade_date: date) -> date:
@@ -386,12 +426,21 @@ class Bond:
         return ex_date is not None and settle >= ex_date
 
     def accrued_interest(self, settle: date) -> tuple[Fraction, bool]:
-        """Exact accrued interest in currency units for the full face, and the ex-coupon flag."""
+        """Exact accrued interest in currency units, and the ex-coupon flag.
+
+        Cum-coupon, it is the interest earned so far on the period's notional.
+        Ex-coupon it is negative: the interest from settlement to the period
+        end, which the seller collects. When that payment also repays
+        principal, the buyer holds only the notional left after it (the
+        seller gets the repayment too), so the rebate is on that notional.
+        """
         i = self._period_index(settle)
         ai = self._interest_exact(i, settle)
         ex = self._is_ex(i, settle)
         if ex:
             ai -= self._interest_exact(i)
+            if self._principal[i] and i + 1 < len(self._notional):
+                ai = ai * self._notional[i + 1] / self._notional[i]
         return ai, ex
 
     # ------------------------------------------------------------- profiles

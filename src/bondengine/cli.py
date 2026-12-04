@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from .bench import format_report, run_benchmark
+from .fileio import read_json
 
 
 LEGEND = ("Q: C = clean-price quote, Y = yield quote.  clean, accrued: per 100 outstanding.  YTM/YTW: % a year.\n"
@@ -40,6 +41,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
               f"{r['dv01']:>8.4f}{'' if zs is None else f'{zs * 1e4:.1f}':>8}"
               f"{'' if ed is None else f'{ed:.2f}':>8}")
     print(LEGEND)
+    if res["warnings"]:
+        print("\nDemand elasticity warnings:")
+        for w_ in res["warnings"]:
+            print(f"  {w_}")
     if res["rejections"]:
         wr = max(len(r["bond_id"] or "?") for r in res["rejections"]) + 2
         print("\nRejected inputs (row = line number in the file, header = line 1):")
@@ -64,7 +69,7 @@ def _cmd_price(args: argparse.Namespace) -> int:
     from .calendars import load_market_holidays
     from .server import handle_price
 
-    payload = {"term_sheet": json.loads(Path(args.term_sheet).read_text(encoding="utf-8-sig")),
+    payload = {"term_sheet": read_json(args.term_sheet),
                "settlement_date": args.settle}
     if args.yld is not None:
         payload["yield"] = args.yld

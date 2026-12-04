@@ -209,6 +209,12 @@ class BoundedServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with a cap on open connections, so a flood of idle
     or slow clients cannot create threads without limit."""
 
+    # listen() backlog. socketserver's default is 5. macOS refuses connections
+    # beyond the backlog at once (Linux and Windows are more forgiving), so 40
+    # clients connecting together failed there with "connection refused".
+    # The OS caps this at its own limit (somaxconn, 128 on macOS by default).
+    request_queue_size = MAX_CONNECTIONS
+
     def __init__(self, address, handler, max_connections: int = MAX_CONNECTIONS):
         self.connection_slots = threading.BoundedSemaphore(max_connections)
         super().__init__(address, handler)

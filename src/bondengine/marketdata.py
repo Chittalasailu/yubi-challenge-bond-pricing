@@ -6,7 +6,6 @@ consumer can tell "no price" from "price of zero".
 """
 from __future__ import annotations
 
-import csv
 import math
 from dataclasses import dataclass, field
 from datetime import date
@@ -15,6 +14,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from .dates import parse_date
+from .fileio import read_csv
 
 QUOTE_TYPES = ("CLEAN_PRICE", "YIELD")
 
@@ -46,6 +46,8 @@ class ValidationConfig:
     max_yield: float = YIELD_BAND[1]
     max_relative_spread: float = 0.05  # (ask - bid) / mid on price quotes
     max_yield_spread: float = 0.005    # bid yield - ask yield on yield quotes (50 bp)
+    max_trade_price_deviation: float = 0.15   # trade print vs the bond's median trade price (relative)
+    max_trade_price_mads: float = 10.0        # same, in robust standard deviations of log price
 
     def __post_init__(self) -> None:
         # Checked up front: a threshold given as text, or a band that is upside
@@ -57,7 +59,7 @@ class ValidationConfig:
         if isinstance(s, bool) or not isinstance(s, int) or s < 0:
             raise ValueError(f"max_staleness_days must be a whole number of days, 0 or more, got {s!r}")
         for name in ("min_price", "max_price", "min_yield", "max_yield", "max_relative_spread",
-                     "max_yield_spread"):
+                     "max_yield_spread", "max_trade_price_deviation", "max_trade_price_mads"):
             v = getattr(self, name)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
                 raise ValueError(f"{name} must be a number, got {v!r}")
@@ -66,7 +68,8 @@ class ValidationConfig:
                              f"got [{self.min_price}, {self.max_price}]")
         if not self.min_yield < self.max_yield:
             raise ValueError(f"yield band needs min_yield < max_yield, got [{self.min_yield}, {self.max_yield}]")
-        for name in ("max_relative_spread", "max_yield_spread"):
+        for name in ("max_relative_spread", "max_yield_spread", "max_trade_price_deviation",
+                     "max_trade_price_mads"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be above 0, got {getattr(self, name)!r}")
 
@@ -78,6 +81,7 @@ class QuoteCheck:
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     mid: float | None = None
+    bond_id: str = ""          # as written, for rows that did not parse into a Quote
 
     @property
     def ok(self) -> bool:
@@ -141,12 +145,15 @@ def exact_mid(q: Quote) -> Fraction:
 def load_quotes_csv(path: str | Path) -> list[QuoteCheck]:
     """Parse every row. A row that fails to parse becomes a rejected check."""
     out = []
-    with open(path, newline="", encoding="utf-8-sig") as fh:
-        for i, row in enumerate(csv.DictReader(fh), start=2):
-            try:
-                out.append(QuoteCheck(parse_quote_row(row), i))
-            except (ValueError, TypeError) as exc:
-                out.append(QuoteCheck(None, i, reasons=[f"unparseable row: {exc}"]))
+    for r in read_csv(path, ("bond_id", "trade_date", "quote_type", "bid", "ask"), ("quantity", "source")):
+        if r.problem:
+            out.append(QuoteCheck(None, r.line, reasons=[r.problem], bond_id=r.values["bond_id"].strip()))
+            continue
+        try:
+            out.append(QuoteCheck(parse_quote_row(r.values), r.line))
+        except (ValueError, TypeError) as exc:
+            out.append(QuoteCheck(None, r.line, reasons=[f"unparseable row: {exc}"],
+                                  bond_id=r.values["bond_id"].strip()))
     return out
 
 
@@ -196,8 +203,10 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
             r.append(f"bid/ask yield spread {(q.bid - q.ask) * 1e4:.1f} bp too wide "
                      f"(max {cfg.max_yield_spread * 1e4:.1f} bp)")
     else:
-        mid = sides[0]
-        check.warnings.append("one-sided quote: mid taken from the available side")
+        # A mid needs both sides; one side alone is a bid or an offer, not a market.
+        have = "bid" if q.bid is not None else "ask"
+        r.append(f"one-sided quote ({have} only): a two-sided market is needed for a mid")
+        mid = None
     if not r:
         check.mid = mid
     return check

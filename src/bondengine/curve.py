@@ -8,7 +8,6 @@ exactly. That is checked by the tests.
 """
 from __future__ import annotations
 
-import csv
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Callable
 
 import numpy as np
 
+from .fileio import read_csv
 from .instrument import Bond
 from .pricing import PricingError
 
@@ -161,15 +161,18 @@ class ZeroCurve:
 
 def load_curve_csv(path: str | Path) -> ZeroCurve:
     """Read curve.csv. A bad row raises ValueError naming its line (the header is line 1)."""
+    name = Path(path).name
     insts = []
-    with open(path, newline="", encoding="utf-8-sig") as fh:
-        for line, row in enumerate(csv.DictReader(fh), start=2):
-            try:
-                insts.append(CurveInstrument((row.get("kind") or "").strip().upper(),
-                                             _field(row, "tenor_years", float), _field(row, "rate", float),
-                                             _field(row, "frequency", int, default=2)))
-            except ValueError as exc:
-                raise ValueError(f"curve.csv line {line}: {exc}") from None
+    for r in read_csv(path, ("kind", "tenor_years", "rate"), ("frequency",)):
+        row = r.values
+        try:
+            if r.problem:
+                raise ValueError(r.problem)
+            insts.append(CurveInstrument((row.get("kind") or "").strip().upper(),
+                                         _field(row, "tenor_years", float), _field(row, "rate", float),
+                                         _field(row, "frequency", int, default=2)))
+        except ValueError as exc:
+            raise ValueError(f"{name} line {r.line}: {exc}") from None
     return ZeroCurve.bootstrap(insts)
 
 

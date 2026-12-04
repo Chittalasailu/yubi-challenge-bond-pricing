@@ -98,6 +98,50 @@ def estimate_elasticity(prices, quantities, groups=None, confidence: float = 0.9
     return ElasticityEstimate(beta, se, beta - tq * se, beta + tq * se, r2, n, n_groups, confidence)
 
 
+def screen_prices(prices, max_deviation: float, max_mads: float, min_prints: int = 5) -> list[str | None]:
+    """A reason for each print whose price is far from the bond's other prints, else None.
+
+    One mistyped print (9.81 for 98.1) sits so far out in log price that it
+    decides the within-bond slope, and through the pooled estimate and the
+    shrinkage it moves every bond's elasticity. A print is refused when it is
+    more than ``max_deviation`` (relative) from the bond's median price, or
+    more than ``max_mads`` robust standard deviations (1.4826 * MAD of log
+    price) from it. With fewer than ``min_prints`` prints the median cannot
+    tell the bad print from the good ones, so nothing is refused.
+    """
+    p = np.asarray(prices, dtype=float)
+    out: list[str | None] = [None] * p.size
+    if p.size < min_prints:
+        return out
+    lp = np.log(p)
+    med = float(np.median(lp))
+    dev = np.abs(lp - med)
+    mad = 1.4826 * float(np.median(dev))
+    band = math.log1p(max_deviation)
+    ref = math.exp(med)
+    for k in range(p.size):
+        rel = abs(p[k] / ref - 1.0)
+        if dev[k] > band:
+            out[k] = (f"price {p[k]:g} is {rel:.1%} from the bond's median trade price {ref:.6g} "
+                      f"(limit {max_deviation:.0%}); likely a bad print")
+        elif mad > 0 and dev[k] > max_mads * mad:
+            out[k] = (f"price {p[k]:g} is {dev[k] / mad:.1f} robust standard deviations from the bond's "
+                      f"median trade price {ref:.6g} (limit {max_mads:g}); likely a bad print")
+    return out
+
+
+def sign_warning(label: str, est_value: float, ci: tuple[float, float] | None = None) -> str | None:
+    """A warning when an estimated price elasticity of demand is positive (demand rising with price)."""
+    if not est_value > 0:
+        return None
+    sig = ""
+    if ci is not None:
+        sig = (", and its interval excludes 0" if ci[0] > 0 else
+               ", though its interval includes 0")
+    return (f"{label}: demand elasticity {est_value:+.4g} is positive{sig}. Demand should fall as price rises; "
+            f"the prints may follow supply or contain bad data, so check them before using this number")
+
+
 def yield_elasticity_of_demand(price_elasticity: float, price_yield_elasticity: float) -> float:
     """% change in demand per 1% relative change in yield."""
     return price_elasticity * price_yield_elasticity

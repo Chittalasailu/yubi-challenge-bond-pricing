@@ -87,8 +87,10 @@ def test_quote_rejections(kw, needle):
 
 def test_quote_accept_and_one_sided():
     assert _check().mid == pytest.approx(99.1)
-    one = _check(ask=None)
-    assert one.ok and one.mid == 99.0 and one.warnings
+    one = _check(ask=None)          # one side is a bid, not a market: refused, as the README says
+    assert not one.ok and one.mid is None
+    assert one.reasons == ["one-sided quote (bid only): a two-sided market is needed for a mid"]
+    assert "ask only" in _check(bid=None).reasons[0]
     yq = _check(quote_type="YIELD", bid=0.072, ask=0.070)
     assert yq.ok and yq.mid == pytest.approx(0.071)
 

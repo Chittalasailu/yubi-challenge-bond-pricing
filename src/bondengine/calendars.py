@@ -7,7 +7,6 @@ the national holidays.
 """
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from enum import Enum
@@ -15,6 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 from .dates import parse_date
+from .fileio import read_csv
 
 _MAX_SCAN = 370  # a calendar with no business day in a year is a data error
 
@@ -111,24 +111,17 @@ def load_holidays_csv(path: str | Path) -> frozenset[date]:
     """
     path = Path(path)
     out: set[date] = set()
-    with open(path, newline="", encoding="utf-8-sig") as fh:
-        reader = csv.reader(fh)
-        header = next(reader, None)
-        names = [(h or "").strip().lower() for h in header or ()]
-        if "date" not in names:
-            raise ValueError(f"{path.name}: no 'date' column (header is {header or []}); "
-                             f"the file needs a date column of YYYY-MM-DD holidays")
-        col = names.index("date")
-        for line, row in enumerate(reader, start=2):
-            if not row or not "".join(row).strip() or row[0].strip().startswith("#"):
-                continue
-            raw = row[col].strip() if col < len(row) else ""
-            if not raw:
-                raise ValueError(f"{path.name} line {line}: the date is missing")
-            try:
-                out.add(parse_date(raw))
-            except ValueError:
-                raise ValueError(f"{path.name} line {line}: date {raw!r} is not a YYYY-MM-DD date") from None
+    rows = read_csv(path, ("date",), other_columns=True, comments=True, strict_width=False)
+    for r in rows:
+        if r.problem:
+            raise ValueError(f"{path.name} line {r.line}: {r.problem}")
+        raw = r.values["date"].strip()
+        if not raw:
+            raise ValueError(f"{path.name} line {r.line}: the date is missing")
+        try:
+            out.add(parse_date(raw))
+        except ValueError:
+            raise ValueError(f"{path.name} line {r.line}: date {raw!r} is not a YYYY-MM-DD date") from None
     return frozenset(out)
 
 

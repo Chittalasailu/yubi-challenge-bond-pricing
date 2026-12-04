@@ -19,8 +19,9 @@ from pathlib import Path
 from .calendars import HolidayMap, get_calendar, load_market_holidays
 from .curve import ZeroCurve, load_curve_csv, z_spread
 from .dates import parse_date
-from .elasticity import (ElasticityEstimate, estimate_elasticity, shrink_to_pooled,
-                         yield_elasticity_of_demand)
+from .elasticity import (ElasticityEstimate, estimate_elasticity, screen_prices, shrink_to_pooled,
+                         sign_warning, yield_elasticity_of_demand)
+from .fileio import read_csv, read_json
 from .instrument import Bond, TermSheet
 from .marketdata import QuoteCheck, ValidationConfig, exact_mid, load_quotes_csv, validate
 from .pricing import PriceResult, price_from_yield, price_to_worst, yield_from_price, yield_to_worst
@@ -39,7 +40,7 @@ class Universe:
 
 
 def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Universe:
-    raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    raw = read_json(path)
     if not isinstance(raw, list):
         raise ValueError("term_sheets.json must hold a JSON list")
     bonds: dict[str, Bond] = {}
@@ -114,35 +115,54 @@ def _trade_row_problem(row: dict, bonds: dict[str, Bond]) -> tuple[str | None, f
     return None, p, q
 
 
-def estimate_demand(trades_path: Path, bonds: dict[str, Bond]) -> tuple[ElasticityEstimate | None,
-                                                                         dict[str, ElasticityEstimate],
-                                                                         list[dict]]:
-    """Fit demand elasticity from trade prints. Each unusable row comes back as a rejection with a reason."""
-    by_bond: dict[str, list[tuple[float, float]]] = defaultdict(list)
+def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationConfig
+                    ) -> tuple[ElasticityEstimate | None, dict[str, ElasticityEstimate], list[dict], list[str]]:
+    """Fit demand elasticity from trade prints.
+
+    Returns (pooled, per_bond, rejections, warnings). Each unusable row,
+    including a price far from the bond's other prints, comes back as a
+    rejection with a reason. A bond left without its own estimate, and any
+    positive elasticity, comes back as a warning.
+    """
+    by_bond: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
     rejections: list[dict] = []
-    with open(trades_path, newline="", encoding="utf-8-sig") as fh:
-        for i, row in enumerate(csv.DictReader(fh), start=2):   # row 1 is the header
-            reason, p, q = _trade_row_problem(row, bonds)
-            if reason is not None:
-                rejections.append({"bond_id": (row.get("bond_id") or "").strip(),
-                                   "stage": f"trades row {i}", "reason": reason})
-                continue
-            by_bond[row["bond_id"].strip()].append((p, q))
+    warnings: list[str] = []
+    for r in read_csv(trades_path, ("bond_id", "price", "quantity"), other_columns=True):
+        bid = r.values["bond_id"].strip()
+        reason, p, q = (r.problem, 0.0, 0.0) if r.problem else _trade_row_problem(r.values, bonds)
+        if reason is None and not cfg.min_price <= p <= cfg.max_price:
+            reason = f"price {p:g} outside sanity band [{cfg.min_price}, {cfg.max_price}]"
+        if reason is not None:
+            rejections.append({"bond_id": bid, "stage": f"trades row {r.line}", "reason": reason})
+            continue
+        by_bond[bid].append((p, q, r.line))
+    for bid, obs in by_bond.items():
+        flags = screen_prices([o[0] for o in obs], cfg.max_trade_price_deviation, cfg.max_trade_price_mads)
+        rejections += [{"bond_id": bid, "stage": f"trades row {o[2]}", "reason": why}
+                       for o, why in zip(obs, flags) if why]
+        by_bond[bid] = [o for o, why in zip(obs, flags) if not why]
     per_bond: dict[str, ElasticityEstimate] = {}
     for bid, obs in sorted(by_bond.items()):
-        if len(obs) >= MIN_TRADES_PER_BOND:
-            try:
-                per_bond[bid] = estimate_elasticity([o[0] for o in obs], [o[1] for o in obs])
-            except ValueError:
-                pass
+        if len(obs) < MIN_TRADES_PER_BOND:
+            warnings.append(f"{bid}: {len(obs)} usable trade prints, fewer than {MIN_TRADES_PER_BOND}; "
+                            f"the pooled elasticity is used")
+            continue
+        try:
+            per_bond[bid] = estimate_elasticity([o[0] for o in obs], [o[1] for o in obs])
+        except ValueError as exc:
+            warnings.append(f"{bid}: no elasticity of its own ({exc}); the pooled elasticity is used")
     pooled = None
-    rows = [(bid, p, q) for bid, obs in sorted(by_bond.items()) for p, q in obs]
+    rows = [(bid, p, q) for bid, obs in sorted(by_bond.items()) for p, q, _ in obs]
     if rows:
         try:
             pooled = estimate_elasticity([r[1] for r in rows], [r[2] for r in rows], [r[0] for r in rows])
-        except ValueError:
-            pooled = None
-    return pooled, per_bond, rejections
+        except ValueError as exc:
+            warnings.append(f"pooled demand elasticity not estimated ({exc}); demand columns are left blank")
+    signs = [] if pooled is None else [sign_warning("pooled (all bonds)", pooled.elasticity,
+                                                    (pooled.ci_low, pooled.ci_high))]
+    signs += [sign_warning(bid, e.elasticity, (e.ci_low, e.ci_high)) for bid, e in sorted(per_bond.items())]
+    warnings += [w for w in signs if w]
+    return pooled, per_bond, rejections, warnings
 
 
 def _side_yield(bond: Bond, settle: date, qt: str, value: float | None) -> float | None:
@@ -222,10 +242,7 @@ def _load_curve(path: Path) -> tuple[ZeroCurve | None, list[dict]]:
 
 def load_config(path: Path) -> ValidationConfig:
     """Read config.json. Every problem raises ValueError starting "config.json:"."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"config.json: not valid JSON ({exc})") from None
+    raw = read_json(path)
     try:
         if not isinstance(raw, dict):
             raise ValueError("must hold a JSON object of settings")
@@ -257,8 +274,8 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))
     curve, curve_errors = _load_curve(data_dir / "curve.csv")
     trades = data_dir / "trades.csv"
-    pooled, per_bond, trade_rejections = (estimate_demand(trades, universe.bonds) if trades.exists()
-                                          else (None, {}, []))
+    pooled, per_bond, trade_rejections, demand_warnings = (
+        estimate_demand(trades, universe.bonds, vcfg) if trades.exists() else (None, {}, [], []))
     shrunk = shrink_to_pooled(per_bond, pooled) if pooled is not None else {}
 
     quote_rejections: list[dict] = []
@@ -266,7 +283,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     first_row: dict[tuple, int] = {}   # quote -> the row it first appeared on
     for chk in load_quotes_csv(data_dir / "quotes.csv"):
         validate(chk, set(universe.bonds), vcfg)
-        ident = chk.quote.bond_id if chk.quote else ""
+        ident = chk.quote.bond_id if chk.quote else chk.bond_id
         if chk.ok:
             # The same quote twice (same bond, date, type, sides, size and source) is a
             # feed error. Pricing both would count its settlement twice.
@@ -309,6 +326,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         "pooled_fixed_effects": pooled.as_dict() if pooled else None,
         "per_bond": {k: {**v.as_dict(), "shrunk_elasticity": shrunk[k][0], "shrinkage_weight": shrunk[k][1]}
                      for k, v in per_bond.items()},
+        "warnings": demand_warnings,
     }
     (out_dir / "elasticity.json").write_text(json.dumps(elasticity, indent=2, sort_keys=True), encoding="utf-8")
     summary = {
@@ -317,6 +335,7 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         "quotes_rejected": len(quote_rejections), "trade_rows_rejected": len(trade_rejections),
         "curve_pillars": 0 if curve is None else int(curve.times.size - 1),
         "pooled_demand_elasticity": None if pooled is None else round(pooled.elasticity, 6),
+        "demand_warnings": len(demand_warnings),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
-    return {"summary": summary, "priced": priced, "rejections": rejections}
+    return {"summary": summary, "priced": priced, "rejections": rejections, "warnings": demand_warnings}
