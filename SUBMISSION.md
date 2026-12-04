@@ -6,7 +6,7 @@
 
 **GitHub Repository Link:** https://github.com/Chittalasailu/yubi-challenge-bond-pricing
 
-**Target Commit Hash:** bbe8a25ba5d43e5a5cf33d39c313436619390aef
+**Target Commit Hash:** 42a3b498949fd4ed050ae6a44c103ca50021465c
 
 ## 1. Problem Definition
 Turn term sheets and quotes into price, yield, accrued interest and risk that are reproducible to the paisa, follow real market conventions, scale to a whole book, and show how demand reacts to price.
@@ -30,10 +30,10 @@ Dirty price per 100 outstanding is P(y) = Σ Aᵢ(1+y/f)^(−tᵢ) with Aᵢ > 0
 * **Anchor-based schedules** (`maturity − k·months`) prevent 31st→28th drift.
 * **Ragged vector kernel:** flat cash-flow arrays and `np.add.reduceat`, with no padding.
 * **Curve:** log-linear discount factors bootstrapped one pillar at a time (Illinois root), so inputs reprice exactly.
-* **Elasticity:** within-bond OLS, ln Q = aᵢ + ε ln P, with HC1 errors and t intervals, partially pooled across bonds (DerSimonian-Laird).
+* **Elasticity:** ln Q = aᵢ + ε ln P within bond, 2SLS on a benchmark-yield instrument (demand moves price, biasing OLS), HC1 errors, DerSimonian-Laird pooling.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Tested by 286 tests. Property tests draw random term sheets across every convention; each property also ran on 3,000 cases:
+Tested by 304 tests. Property tests draw random term sheets across every convention; each property also ran on 3,000 cases:
 * price↔yield round trip within 1e-10; price strictly decreasing and convex; Macaulay duration ≤ last cash-flow time;
 * principal repaid equals face exactly; accrued interest within [0, coupon], or [−coupon, 0] when ex-coupon;
 * scalar and vector kernels agree (price 1e-12 relative); outputs byte-identical across runs;
