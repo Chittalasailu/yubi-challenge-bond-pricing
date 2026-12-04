@@ -9,6 +9,16 @@ demeaned per bond, then e comes from OLS on the demeaned data. Standard
 errors are heteroskedasticity-robust (HC1). The interval uses Student-t
 quantiles with n - (groups + 1) degrees of freedom.
 
+OLS assumes prices are not moved by demand. In a market they are: a buyer
+who wants size pays up, so price and quantity are set together and OLS is
+biased towards zero or even positive (simultaneity). Given an instrument z,
+something that moves the price but not demand itself (such as the day's
+change in the benchmark yield, which reprices every bond through its
+duration), the estimate is two-stage least squares instead:
+    e = sum(z~ y~) / sum(z~ x~)        (~ = demeaned within bond)
+with HC1 errors for IV. The first-stage F statistic is reported; below 10
+the instrument is weak and the estimate unreliable.
+
 A bond price moves very little for a given yield move, so price elasticity is
 also reported as a yield elasticity:
     e_y = e * (dlnP/dlny) = e * (-D_mod * y).
@@ -49,6 +59,9 @@ class ElasticityEstimate:
     n_obs: int
     n_groups: int
     confidence: float
+    method: str = "OLS"                    # "OLS" or "IV" (two-stage least squares)
+    first_stage_f: float | None = None     # IV only: instrument strength (weak below 10)
+    ols_elasticity: float | None = None    # IV only: the OLS value, to show the bias removed
 
     def demand_at(self, price: float, ref_price: float, ref_qty: float) -> float:
         return ref_qty * (price / ref_price) ** self.elasticity
@@ -63,13 +76,22 @@ class ElasticityEstimate:
         return asdict(self)
 
 
-def estimate_elasticity(prices, quantities, groups=None, confidence: float = 0.95) -> ElasticityEstimate:
+def estimate_elasticity(prices, quantities, groups=None, confidence: float = 0.95,
+                        instruments=None) -> ElasticityEstimate:
+    """Within-bond OLS, or two-stage least squares when ``instruments`` are given."""
     p = np.asarray(prices, dtype=float)
     q = np.asarray(quantities, dtype=float)
     if p.shape != q.shape or p.ndim != 1:
         raise ValueError("prices and quantities must be 1-D arrays of equal length")
     if not (np.all(np.isfinite(p)) and np.all(np.isfinite(q))):
         raise ValueError("non-finite observations")
+    zr = None
+    if instruments is not None:
+        zr = np.asarray(instruments, dtype=float)
+        if zr.shape != p.shape:
+            raise ValueError("instruments must match prices in length")
+        if not np.all(np.isfinite(zr)):
+            raise ValueError("non-finite instrument values")
     if np.any(p <= 0) or np.any(q <= 0):
         raise ValueError("prices and quantities must be strictly positive")
     if not 0 < confidence < 1:
@@ -83,19 +105,38 @@ def estimate_elasticity(prices, quantities, groups=None, confidence: float = 0.9
 
     lp, lq = np.log(p), np.log(q)
     counts = np.bincount(g, minlength=n_groups).astype(float)
-    x = lp - (np.bincount(g, weights=lp, minlength=n_groups) / counts)[g]
-    y = lq - (np.bincount(g, weights=lq, minlength=n_groups) / counts)[g]
+
+    def within(v: np.ndarray) -> np.ndarray:
+        return v - (np.bincount(g, weights=v, minlength=n_groups) / counts)[g]
+
+    x, y = within(lp), within(lq)
     sxx = float(np.dot(x, x))
     if sxx <= 1e-18:
         raise ValueError("no within-group price variation; elasticity not identified")
-    beta = float(np.dot(x, y)) / sxx
-    resid = y - beta * x
-    var = (n / (n - k)) * float(np.dot(x * x, resid * resid)) / sxx ** 2
-    se = math.sqrt(var)
+    dof_scale = n / (n - k)
+    ols = float(np.dot(x, y)) / sxx
+    if zr is None:
+        beta = ols
+        resid = y - beta * x
+        se = math.sqrt(dof_scale * float(np.dot(x * x, resid * resid)) / sxx ** 2)
+        extra: dict = {}
+    else:
+        z = within(zr)
+        szz, szx = float(np.dot(z, z)), float(np.dot(z, x))
+        if szz <= 1e-30 or abs(szx) <= 1e-30:
+            raise ValueError("the instrument does not move prices within a bond; elasticity not identified")
+        beta = float(np.dot(z, y)) / szx
+        resid = y - beta * x
+        se = math.sqrt(dof_scale * float(np.dot(z * z, resid * resid)) / szx ** 2)
+        pi = szx / szz                                       # first stage: x~ = pi z~ + v
+        v = x - pi * z
+        se_pi = math.sqrt(dof_scale * float(np.dot(z * z, v * v)) / szz ** 2)
+        extra = {"method": "IV", "first_stage_f": (pi / se_pi) ** 2 if se_pi > 0 else math.inf,
+                 "ols_elasticity": ols}
     syy = float(np.dot(y, y))
     r2 = 1.0 - float(np.dot(resid, resid)) / syy if syy > 0 else 0.0
     tq = t_quantile(0.5 + confidence / 2, n - k)
-    return ElasticityEstimate(beta, se, beta - tq * se, beta + tq * se, r2, n, n_groups, confidence)
+    return ElasticityEstimate(beta, se, beta - tq * se, beta + tq * se, r2, n, n_groups, confidence, **extra)
 
 
 def screen_prices(prices, max_deviation: float, max_mads: float, min_prints: int = 5) -> list[str | None]:
@@ -104,10 +145,13 @@ def screen_prices(prices, max_deviation: float, max_mads: float, min_prints: int
     One mistyped print (9.81 for 98.1) sits so far out in log price that it
     decides the within-bond slope, and through the pooled estimate and the
     shrinkage it moves every bond's elasticity. A print is refused when it is
-    more than ``max_deviation`` (relative) from the bond's median price, or
     more than ``max_mads`` robust standard deviations (1.4826 * MAD of log
-    price) from it. With fewer than ``min_prints`` prints the median cannot
-    tell the bad print from the good ones, so nothing is refused.
+    price) from the bond's median price. The scale is the bond's own, so a
+    30-year bond's normal swings are not mistaken for errors. As a backstop
+    for bonds whose prints mostly repeat one price (MAD 0), a print more than
+    ``max_deviation`` (relative) from the median is refused too. With fewer
+    than ``min_prints`` prints the median cannot tell the bad print from the
+    good ones, so nothing is refused.
     """
     p = np.asarray(prices, dtype=float)
     out: list[str | None] = [None] * p.size

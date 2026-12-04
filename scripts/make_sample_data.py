@@ -4,7 +4,9 @@
 
 Term sheets are hand-written to cover the supported conventions. Quotes are
 priced off the sample curve plus a seeded random credit spread. Trade prints
-are drawn with a known elasticity so the estimator can be checked against it.
+are drawn with a known elasticity so the estimator can be checked against it;
+demand also moves their prices, and each carries the benchmark yield move that
+drove it as an `instrument`, so the IV estimate can be checked against OLS.
 All identifiers and issuers are synthetic.
 """
 from __future__ import annotations
@@ -29,6 +31,9 @@ OUT = ROOT / "data" / "sample"
 AS_OF = date(2026, 12, 1)
 SEED = 20261201
 TRUE_ELASTICITY = -9.0
+# Demand also moves the price (a buyer wanting size pays up), as in a real market.
+# This is what biases OLS; the benchmark yield move written as `instrument` does not.
+PRICE_IMPACT = 0.02
 
 TERM_SHEETS = [
     {"bond_id": "SYN-GSEC-718-2034", "issuer": "Sovereign (synthetic)", "issue_date": "2024-07-24",
@@ -88,8 +93,9 @@ CONFIG = {"as_of": str(AS_OF), "max_staleness_days": 5, "min_price": 1.0, "max_p
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "term_sheets.json").write_text(json.dumps(TERM_SHEETS, indent=2), encoding="utf-8")
-    (OUT / "config.json").write_text(json.dumps(CONFIG, indent=2), encoding="utf-8")
+    # newline="\n": the same bytes on Windows as on Linux
+    (OUT / "term_sheets.json").write_text(json.dumps(TERM_SHEETS, indent=2), encoding="utf-8", newline="\n")
+    (OUT / "config.json").write_text(json.dumps(CONFIG, indent=2), encoding="utf-8", newline="\n")
     with open(OUT / "curve.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["kind", "tenor_years", "rate", "frequency"])
@@ -124,8 +130,8 @@ def main() -> None:
                                f"{r.clean + half:.4f}", f"{qty:.0f}", "dealer-1"])
             if lag == 0:
                 for t in simulate_trades(rng, raw["bond_id"], r.clean, r.modified_duration,
-                                         TRUE_ELASTICITY, n=int(rng.integers(40, 90))):
-                    trades.append([t["bond_id"], t["price"], t["quantity"]])
+                                         TRUE_ELASTICITY, n=int(rng.integers(40, 90)), price_impact=PRICE_IMPACT):
+                    trades.append([t["bond_id"], t["price"], t["quantity"], t["instrument"]])
     # Deliberately bad rows: each must be rejected with a reason.
     quotes += [
         ["SYN-NCD-785-2029", str(AS_OF), "CLEAN_PRICE", "101.50", "100.90", "5000000", "crossed"],
@@ -143,7 +149,7 @@ def main() -> None:
         w.writerows(quotes)
     with open(OUT / "trades.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(["bond_id", "price", "quantity"])
+        w.writerow(["bond_id", "price", "quantity", "instrument"])
         w.writerows(trades)
     print(f"wrote {len(quotes)} quotes and {len(trades)} trades to {OUT}")
 

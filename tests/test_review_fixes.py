@@ -84,7 +84,7 @@ def test_burst_of_connections_queues_before_the_server_accepts():
 # -------------------------------------------------------- trade prints and demand
 def test_one_mistyped_trade_price_is_rejected_and_changes_nothing(book, tmp_path):
     base = _run(book, tmp_path, "a")
-    _append(book / "trades.csv", "SYN-GSEC-718-2034,9.6940443,4597837.22\n")   # 96.94 typed as 9.69
+    _append(book / "trades.csv", "SYN-GSEC-718-2034,9.6940443,4597837.22,0.004\n")   # 96.94 typed as 9.69
     res = _run(book, tmp_path, "b")
     bad = [r for r in res["rejections"] if r["stage"] == "trades row 819"]
     assert bad and "likely a bad print" in bad[0]["reason"] and "from the bond's median" in bad[0]["reason"]
@@ -95,7 +95,7 @@ def test_one_mistyped_trade_price_is_rejected_and_changes_nothing(book, tmp_path
 
 def test_without_the_screen_one_bad_print_would_move_every_bond(book, tmp_path):
     from bondengine.engine import estimate_demand, load_term_sheets
-    _append(book / "trades.csv", "SYN-GSEC-718-2034,9.6940443,4597837.22\n")
+    _append(book / "trades.csv", "SYN-GSEC-718-2034,9.6940443,4597837.22,0.004\n")
     bonds = load_term_sheets(book / "term_sheets.json").bonds
     cfg = ValidationConfig(as_of=date(2026, 12, 1))
     off = ValidationConfig(as_of=date(2026, 12, 1), max_trade_price_deviation=1e9, max_trade_price_mads=1e9)
@@ -104,9 +104,9 @@ def test_without_the_screen_one_bad_print_would_move_every_bond(book, tmp_path):
     assert abs(unscreened - screened) > 1.0      # the pooled value, and so every bond, would shift
 
 
-def test_a_print_many_robust_deviations_out_is_rejected_even_within_15_percent(book, tmp_path):
-    # SYN-FINAL-PERIOD-2027 trades within about 0.25% of its median; 3% off is far outside that.
-    _append(book / "trades.csv", "SYN-FINAL-PERIOD-2027,103.2,1000000\n")
+def test_a_small_error_is_rejected_where_it_stands_out(book, tmp_path):
+    # SYN-FINAL-PERIOD-2027 (2.5 months left) has a robust SD of 0.36%; 4.4% off is 12 of them.
+    _append(book / "trades.csv", "SYN-FINAL-PERIOD-2027,104.2,1000000,0.001\n")
     res = _run(book, tmp_path)
     bad = [r for r in res["rejections"] if r["stage"] == "trades row 819"]
     assert bad and "robust standard deviations" in bad[0]["reason"]
@@ -259,10 +259,10 @@ def test_rows_of_the_wrong_width_are_rejected_not_guessed(book, tmp_path, row, r
 
 
 def test_trade_row_of_the_wrong_width_is_rejected(book, tmp_path):
-    _append(book / "trades.csv", "SYN-GSEC-718-2034,98.1,1000,77\n")
+    _append(book / "trades.csv", "SYN-GSEC-718-2034,98.1,1000,0.001,77\n")
     res = _run(book, tmp_path)
     assert {"bond_id": "SYN-GSEC-718-2034", "stage": "trades row 819",
-            "reason": "row has 4 fields but the header has 3"} in res["rejections"]
+            "reason": "row has 5 fields but the header has 4"} in res["rejections"]
 
 
 def test_headers_match_whatever_their_case_and_spaces(book, tmp_path):

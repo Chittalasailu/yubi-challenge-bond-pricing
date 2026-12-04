@@ -80,10 +80,19 @@ def random_bonds(n: int, seed: int, as_of: date) -> list[Bond]:
 
 def simulate_trades(rng: np.random.Generator, bond_id: str, mid_price: float, mod_duration: float,
                     true_elasticity: float, n: int, yield_vol: float = 0.004,
-                    noise: float = 0.15, base_qty: float = 5e6) -> list[dict]:
-    """Prints where demand follows Q = A * P^e * exp(u) as price moves with yield."""
+                    noise: float = 0.15, base_qty: float = 5e6, price_impact: float = 0.0) -> list[dict]:
+    """Prints where demand follows Q = A * P^e * exp(u) as price moves with yield.
+
+    ``dy`` is the benchmark yield move behind each print; it moves the price
+    through the bond's duration and is returned as the ``instrument``.
+    ``price_impact`` > 0 also lets demand move the price, ln P += price_impact * u
+    (a buyer who wants size pays up). Price then depends on the demand shock u,
+    which biases OLS; dy is unrelated to u, so IV on dy stays unbiased.
+    """
     dy = rng.normal(0.0, yield_vol, n)
-    prices = mid_price * np.exp(-mod_duration * dy)
-    qty = base_qty * (prices / mid_price) ** true_elasticity * np.exp(rng.normal(0.0, noise, n))
-    return [{"bond_id": bond_id, "price": round(float(p), 6), "quantity": round(float(q), 2)}
-            for p, q in zip(prices, qty)]
+    u = rng.normal(0.0, noise, n)
+    prices = mid_price * np.exp(-mod_duration * dy + price_impact * u)
+    qty = base_qty * (prices / mid_price) ** true_elasticity * np.exp(u)
+    return [{"bond_id": bond_id, "price": round(float(p), 6), "quantity": round(float(q), 2),
+             "instrument": round(float(d), 8)}
+            for p, q, d in zip(prices, qty, dy)]

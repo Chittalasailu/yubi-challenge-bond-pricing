@@ -115,32 +115,47 @@ def _trade_row_problem(row: dict, bonds: dict[str, Bond]) -> tuple[str | None, f
     return None, p, q
 
 
+WEAK_INSTRUMENT_F = 10.0   # first-stage F below this: the usual rule of thumb for a weak instrument
+
+
 def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationConfig
                     ) -> tuple[ElasticityEstimate | None, dict[str, ElasticityEstimate], list[dict], list[str]]:
     """Fit demand elasticity from trade prints.
 
     Returns (pooled, per_bond, rejections, warnings). Each unusable row,
     including a price far from the bond's other prints, comes back as a
-    rejection with a reason. A bond left without its own estimate, and any
-    positive elasticity, comes back as a warning.
+    rejection with a reason. With an ``instrument`` column the fit is IV
+    (two-stage least squares), otherwise OLS. A bond left without its own
+    estimate, a weak instrument, OLS itself, and any positive elasticity come
+    back as warnings.
     """
-    by_bond: dict[str, list[tuple[float, float, int]]] = defaultdict(list)
+    rows = read_csv(trades_path, ("bond_id", "price", "quantity"), other_columns=True)
+    has_iv = bool(rows) and "instrument" in rows[0].values
+    by_bond: dict[str, list[tuple[float, float, int, float]]] = defaultdict(list)
     rejections: list[dict] = []
     warnings: list[str] = []
-    for r in read_csv(trades_path, ("bond_id", "price", "quantity"), other_columns=True):
+    for r in rows:
         bid = r.values["bond_id"].strip()
         reason, p, q = (r.problem, 0.0, 0.0) if r.problem else _trade_row_problem(r.values, bonds)
         if reason is None and not cfg.min_price <= p <= cfg.max_price:
             reason = f"price {p:g} outside sanity band [{cfg.min_price}, {cfg.max_price}]"
+        z = 0.0
+        if reason is None and has_iv:
+            reason, z = _instrument_value(r.values["instrument"])
         if reason is not None:
             rejections.append({"bond_id": bid, "stage": f"trades row {r.line}", "reason": reason})
             continue
-        by_bond[bid].append((p, q, r.line))
+        by_bond[bid].append((p, q, r.line, z))
     for bid, obs in by_bond.items():
         flags = screen_prices([o[0] for o in obs], cfg.max_trade_price_deviation, cfg.max_trade_price_mads)
         rejections += [{"bond_id": bid, "stage": f"trades row {o[2]}", "reason": why}
                        for o, why in zip(obs, flags) if why]
         by_bond[bid] = [o for o, why in zip(obs, flags) if not why]
+
+    def fit(obs, groups=None) -> ElasticityEstimate:
+        return estimate_elasticity([o[0] for o in obs], [o[1] for o in obs], groups,
+                                   instruments=[o[3] for o in obs] if has_iv else None)
+
     per_bond: dict[str, ElasticityEstimate] = {}
     for bid, obs in sorted(by_bond.items()):
         if len(obs) < MIN_TRADES_PER_BOND:
@@ -148,21 +163,41 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationCo
                             f"the pooled elasticity is used")
             continue
         try:
-            per_bond[bid] = estimate_elasticity([o[0] for o in obs], [o[1] for o in obs])
+            per_bond[bid] = fit(obs)
         except ValueError as exc:
             warnings.append(f"{bid}: no elasticity of its own ({exc}); the pooled elasticity is used")
     pooled = None
-    rows = [(bid, p, q) for bid, obs in sorted(by_bond.items()) for p, q, _ in obs]
-    if rows:
+    flat = [(bid, o) for bid, obs in sorted(by_bond.items()) for o in obs]
+    if flat:
         try:
-            pooled = estimate_elasticity([r[1] for r in rows], [r[2] for r in rows], [r[0] for r in rows])
+            pooled = fit([o for _, o in flat], [bid for bid, _ in flat])
         except ValueError as exc:
             warnings.append(f"pooled demand elasticity not estimated ({exc}); demand columns are left blank")
-    signs = [] if pooled is None else [sign_warning("pooled (all bonds)", pooled.elasticity,
-                                                    (pooled.ci_low, pooled.ci_high))]
-    signs += [sign_warning(bid, e.elasticity, (e.ci_low, e.ci_high)) for bid, e in sorted(per_bond.items())]
-    warnings += [w for w in signs if w]
+    if rows and not has_iv:
+        warnings.append("trades.csv has no instrument column, so elasticities are OLS. OLS assumes prices "
+                        "do not respond to demand; where they do (simultaneity) it is biased towards zero. "
+                        "Add an instrument column (e.g. the benchmark yield change) for an IV estimate")
+    fits = ([("pooled (all bonds)", pooled)] if pooled is not None else []) + sorted(per_bond.items())
+    for label, e in fits:
+        if e.first_stage_f is not None and e.first_stage_f < WEAK_INSTRUMENT_F:
+            warnings.append(f"{label}: weak instrument (first-stage F {e.first_stage_f:.1f}, below "
+                            f"{WEAK_INSTRUMENT_F:g}); the IV estimate is unreliable, and its wide error "
+                            f"shrinks it towards the pooled value")
+    warnings += [w for w in (sign_warning(label, e.elasticity, (e.ci_low, e.ci_high)) for label, e in fits) if w]
     return pooled, per_bond, rejections, warnings
+
+
+def _instrument_value(raw: str) -> tuple[str | None, float]:
+    text = (raw or "").strip()
+    if not text:
+        return "instrument is missing (the column is present, so every row needs a value)", 0.0
+    try:
+        z = float(text)
+    except ValueError:
+        return f"instrument {text!r} is not a number", 0.0
+    if not math.isfinite(z):
+        return "instrument is not a finite number", 0.0
+    return None, z
 
 
 def _side_yield(bond: Bond, settle: date, qt: str, value: float | None) -> float | None:
