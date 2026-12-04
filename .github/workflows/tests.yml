@@ -1,0 +1,45 @@
+# The one-command run on each operating system, without Docker: ./run.sh on
+# Linux and macOS, .\run.ps1 on Windows. Each makes its venv, installs the
+# hash-pinned requirements, runs the full test suite and prices the sample
+# book. macOS is in the matrix because socketserver's default listen backlog
+# of 5 once made the API concurrency test fail there; this job proves the fix
+# on a real Mac.
+name: tests (Linux, macOS, Windows)
+
+on:
+  push:
+  workflow_dispatch:
+
+# The job only reads the repository: no write access for the token.
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # Pinned to commits: a tag can be moved, a commit cannot.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: ./run.sh (venv + pinned deps + tests + sample book)
+        if: runner.os != 'Windows'
+        run: ./run.sh --no-bench
+
+      - name: .\run.ps1 (venv + pinned deps + tests + sample book)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\run.ps1 --no-bench
+
+      - name: Check the outputs
+        shell: bash
+        run: |
+          test -s out/pricing.csv && test -s out/rejections.csv
+          cat out/summary.json

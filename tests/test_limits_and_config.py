@@ -172,10 +172,13 @@ def test_every_requirement_is_pinned_with_hashes():
 
 
 def test_base_image_and_ci_actions_are_pinned_by_digest():
-    dockerfile, workflow = ROOT / "Dockerfile", ROOT / ".github" / "workflows" / "docker.yml"
-    if not (dockerfile.exists() and workflow.exists()):
-        pytest.skip("Dockerfile and workflow are not in the image")
+    dockerfile = ROOT / "Dockerfile"
+    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    if not (dockerfile.exists() and workflows):
+        pytest.skip("Dockerfile and workflows are not in the image")
     froms = [l for l in dockerfile.read_text(encoding="utf-8").splitlines() if l.startswith("FROM ")]
     assert froms and all(re.search(r"@sha256:[0-9a-f]{64}\b", l) for l in froms), froms
-    uses = re.findall(r"uses:\s*(\S+)", workflow.read_text(encoding="utf-8"))
-    assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), uses
+    assert {w.name for w in workflows} >= {"docker.yml", "tests.yml"}
+    for workflow in workflows:
+        uses = re.findall(r"uses:\s*(\S+)", workflow.read_text(encoding="utf-8"))
+        assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), (workflow.name, uses)
