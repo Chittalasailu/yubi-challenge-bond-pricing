@@ -15,6 +15,7 @@ from typing import Any
 from .calendars import BDC, BusinessCalendar, get_calendar
 from .daycount import DayCount, year_fraction, year_fraction_float
 from .dates import parse_date
+from .fileio import split_unknown
 from .schedule import VALID_FREQUENCIES, NotionalGrid, Period, StubType, build_schedule, grid_for
 
 # Settlement lags and record-date windows are a few business days in every
@@ -172,15 +173,25 @@ class TermSheet:
         return self.yield_frequency or self.frequency or 1
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "TermSheet":
+    def from_dict(cls, raw: dict[str, Any], ignored: list[str] | None = None) -> "TermSheet":
+        """Parse and validate a term sheet.
+
+        A field that looks like a misspelt or abbreviated known one
+        (``coupon_rat``, ``cpn``) is refused, since dropping it would price a
+        different bond. Any other unknown field (``isin``, ``rating``) is
+        metadata: it is not used, and its name is appended to ``ignored``.
+        """
         known = {f.name for f in fields(cls)}
-        unknown = set(raw) - known
-        if unknown:
-            raise ValueError(f"unknown term-sheet fields: {sorted(unknown)}")
+        extra, misspelt = split_unknown(sorted(map(str, raw)), known)
+        if misspelt:
+            hints = ", ".join(f"{k!r} -> {v!r}?" for k, v in misspelt.items())
+            raise ValueError(f"unknown term-sheet fields: {list(misspelt)} (did you mean {hints})")
+        if ignored is not None:
+            ignored.extend(extra)
         for req in ("bond_id", "issue_date", "maturity_date", "frequency", "day_count"):
             if req not in raw:
                 raise ValueError(f"term sheet missing {req!r}")
-        r = dict(raw)
+        r = {k: v for k, v in raw.items() if k in known}
         r["issue_date"] = parse_date(r["issue_date"], "issue_date")
         r["maturity_date"] = parse_date(r["maturity_date"], "maturity_date")
         r["frequency"] = _int(r["frequency"], "frequency")
@@ -356,6 +367,13 @@ class Bond:
             self.calendar.add_business_days(d, -ts.ex_coupon_days) if ts.ex_coupon_days else None
             for d in self._pay
         )
+        # A record date on or before the previous payment would put two coupons
+        # inside the ex window at once; each period holds only its own coupon.
+        for k in range(1, n):
+            if self._ex_dates[k] is not None and self._ex_dates[k] <= self._pay[k - 1]:
+                raise ValueError(f"ex_coupon_days {ts.ex_coupon_days}: the record date {self._ex_dates[k]} of "
+                                 f"the coupon paid {self._pay[k]} is on or before the previous payment "
+                                 f"{self._pay[k - 1]}; the ex-coupon window must be shorter than a coupon period")
         ends = {d: i for i, d in enumerate(self._ends)}
         self._call_index: list[tuple[date, int, Fraction]] = []
         for d, px in ts.call_schedule:

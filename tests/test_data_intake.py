@@ -1,6 +1,7 @@
 """Regression tests: holiday files are never dropped silently, a holiday file
 can define a calendar, duplicate and untyped quotes are rejected, and dates
 are read only as YYYY-MM-DD."""
+import json
 import shutil
 from datetime import date
 
@@ -112,3 +113,29 @@ def test_date_errors_name_the_field():
                       "yield": 0.08})
     with pytest.raises(ValueError, match=r"^settlement_date 20261202 is not a YYYY-MM-DD date$"):
         handle_price({"term_sheet": SHEET, "settlement_date": 20261202, "yield": 0.08})
+
+
+# ------------------------------------------------ extra fields and columns
+def test_unrelated_extra_fields_and_columns_are_not_used_and_are_reported(sample_dir, tmp_path):
+    base = run_pipeline(sample_dir, tmp_path / "base")
+    data = _copy(sample_dir, tmp_path)
+    sheets = json.loads((data / "term_sheets.json").read_text(encoding="utf-8"))
+    for s in sheets:
+        s["isin"] = "INE000X00000"
+    (data / "term_sheets.json").write_text(json.dumps(sheets), encoding="utf-8")
+    for name in ("quotes.csv", "curve.csv"):
+        lines = (data / name).read_text(encoding="utf-8").splitlines()
+        (data / name).write_text("\n".join([lines[0] + ",isin"] + [l + ",X" for l in lines[1:]]) + "\n",
+                                 encoding="utf-8")
+    res = run_pipeline(data, tmp_path / "out")
+    assert res["priced"] == base["priced"] and res["rejections"] == base["rejections"]
+    assert res["input_notes"] == ["term_sheets.json: field 'isin' not used (in 12 term sheets)",
+                                  "curve.csv: column ['isin'] not used", "quotes.csv: column ['isin'] not used"]
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["input_notes"] == res["input_notes"]
+
+
+@pytest.mark.parametrize("field,guess", [("cpn", "coupon_rate"), ("settlment_lag", "settlement_lag")])
+def test_misspelt_term_sheet_field_is_refused_with_a_guess(field, guess):
+    with pytest.raises(ValueError, match=rf"unknown term-sheet fields: \['{field}'\] \(did you mean '{field}' -> '{guess}'\?\)"):
+        handle_price({"term_sheet": {**SHEET, field: "1"}, "trade_date": "2026-12-01", "clean_price": 99.5})

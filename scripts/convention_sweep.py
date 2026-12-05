@@ -18,9 +18,10 @@ step or amortisation rotating across the cases, and checks each one:
   the start, inside and on the last day of every period;
 * price -> yield -> price round-trips to 1e-10 at mid-life.
 
-Result on the development laptop: 36,608 bonds checked and no failures. The
-other 256 term sheets were refused by the engine's own validation (counted,
-not checked). Against the grid code before the February fix it fails 348 of
+Result: 36,528 bonds checked and no failures. The other 336 term sheets were
+refused by the engine's own validation (counted, not checked); 80 of them are
+one-day final stubs (28 -> 29 February) whose 3-day record window would reach
+back past the previous payment. Against the grid code before the February fix it fails 348 of
 1,529 30E/360-ISDA cases. tests/test_convention_sweep.py runs every 97th case.
 """
 from __future__ import annotations

@@ -3,8 +3,11 @@
 Every problem names its file, and its line where there is one. Nothing is
 skipped without a trace:
 
-* a file that is not UTF-8, is empty, or has a missing, repeated or unknown
-  column stops the run with one line naming the file;
+* a file that is not UTF-8, is empty, or has a missing or repeated column, or
+  an unknown column that looks like a misspelt known one (``qty`` for
+  ``quantity``), stops the run with one line naming the file;
+* any other extra column (an ``isin``, say) is not used, and is reported in
+  ``notes`` rather than stopping the run;
 * a row with too many or too few fields, or a quoted field that runs over
   several lines (usually a missing closing quote, which would otherwise
   swallow the rows after it), comes back with a ``problem`` so the caller
@@ -17,6 +20,7 @@ because spreadsheets write "Bid" and " price".
 from __future__ import annotations
 
 import csv
+import difflib
 import io
 import json
 from dataclasses import dataclass
@@ -53,12 +57,51 @@ def read_json(path: str | Path) -> Any:
         raise ValueError(f"{path.name}: not valid JSON at line {exc.lineno} column {exc.colno} ({exc.msg})") from None
 
 
+def near_miss(name: str, known) -> str | None:
+    """The known name that ``name`` is probably a misspelling or abbreviation of, else None.
+
+    A close spelling (``settlment_date``) or the letters of a known name in
+    order from its first letter (``qty`` for ``quantity``, ``cpn`` for
+    ``coupon_rate``) counts. An unrelated name such as ``isin`` does not.
+    """
+    known = sorted(known)
+    close = difflib.get_close_matches(name, known, n=1, cutoff=0.85)
+    if close:
+        return close[0]
+    for k in known:
+        if len(name) >= 2 and name[0] == k[0] and _in_order(name, k):
+            return k
+    return None
+
+
+def _in_order(short: str, long: str) -> bool:
+    it = iter(long)
+    return all(ch in it for ch in short)
+
+
+def split_unknown(names, known) -> tuple[list[str], dict[str, str]]:
+    """Unknown ``names`` as (unrelated ones, which are ignored; {misspelt name: the known name})."""
+    ignored, misspelt = [], {}
+    for n in names:
+        if n in known:
+            continue
+        guess = near_miss(n, known)
+        if guess is None:
+            ignored.append(n)
+        else:
+            misspelt[n] = guess
+    return ignored, misspelt
+
+
 def read_csv(path: str | Path, required: tuple[str, ...], optional: tuple[str, ...] = (), *,
-             other_columns: bool = False, comments: bool = False, strict_width: bool = True) -> list[CsvRow]:
+             other_columns: bool = False, comments: bool = False, strict_width: bool = True,
+             notes: list[str] | None = None) -> list[CsvRow]:
     """Rows of a CSV file with a header row.
 
-    ``other_columns`` allows columns beyond ``required`` and ``optional``
-    (they are read but not used). ``comments`` skips rows whose first cell
+    ``other_columns`` allows any columns beyond ``required`` and ``optional``
+    (they are read but not used). Without it, an extra column that looks like
+    a misspelt known one stops the run, and any other extra column is not
+    used and is reported in ``notes`` when given. ``comments`` skips rows whose first cell
     starts with "#". ``strict_width`` flags rows whose field count differs
     from the header's; without it, extra trailing fields are ignored and
     missing ones read as blank.
@@ -78,7 +121,7 @@ def read_csv(path: str | Path, required: tuple[str, ...], optional: tuple[str, .
             if comments and rec[0].strip().startswith("#"):
                 continue
             if header is None:
-                header = _check_header(name, rec, required, optional, other_columns)
+                header = _check_header(name, rec, required, optional, other_columns, notes)
                 continue
             problem = None
             if any("\n" in f or "\r" in f for f in rec):
@@ -97,7 +140,7 @@ def read_csv(path: str | Path, required: tuple[str, ...], optional: tuple[str, .
 
 
 def _check_header(name: str, rec: list[str], required: tuple[str, ...], optional: tuple[str, ...],
-                  other_columns: bool) -> list[str]:
+                  other_columns: bool, notes: list[str] | None = None) -> list[str]:
     cols = [c.strip().lower() for c in rec]
     dup = sorted({c for c in cols if cols.count(c) > 1})
     if dup:
@@ -109,7 +152,13 @@ def _check_header(name: str, rec: list[str], required: tuple[str, ...], optional
         what = f"no {missing[0]!r} column" if len(missing) == 1 else f"no {missing} columns"
         raise ValueError(f"{name}: {what} (header is {rec}); the file needs the columns {list(required)}"
                          + (f", optionally {list(optional)}" if optional else ""))
-    unknown = [c for c in cols if c not in required and c not in optional]
-    if unknown and not other_columns:
-        raise ValueError(f"{name}: unknown column {unknown}; the columns are {list(required + optional)}")
+    if other_columns:
+        return cols
+    ignored, misspelt = split_unknown(cols, set(required + optional))
+    if misspelt:
+        hints = ", ".join(f"{k!r} -> {v!r}?" for k, v in misspelt.items())
+        raise ValueError(f"{name}: unknown column {list(misspelt)} (did you mean {hints}); "
+                         f"the columns are {list(required + optional)}")
+    if ignored and notes is not None:
+        notes.append(f"{name}: column{'s' if len(ignored) > 1 else ''} {ignored} not used")
     return cols

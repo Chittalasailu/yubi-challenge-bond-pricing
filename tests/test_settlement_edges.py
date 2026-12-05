@@ -106,3 +106,11 @@ def test_api_refuses_settlement_on_a_listed_holiday(sample_dir):
 
 def test_api_accepts_business_day_settlement():
     assert handle_price({"term_sheet": TS, "settlement_date": "2026-12-07", "yield": 0.08})["settlement"] == "2026-12-07"
+
+
+def test_ex_coupon_window_longer_than_a_coupon_period_is_refused():
+    # 30 business days before each monthly coupon is before the previous payment, so a buyer
+    # could settle after the next coupon's record date: two coupons ex at once.
+    with pytest.raises(ValueError, match=r"ex-coupon window must be shorter than a coupon period"):
+        _bond(ex_coupon_days=30)
+    _bond(ex_coupon_days=15)

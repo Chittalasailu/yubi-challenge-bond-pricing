@@ -4,6 +4,26 @@ The engine was written over three days, 3–5 December 2026. Each round of
 review found problems, and each round's fixes landed with tests for them.
 Dates and commits below are as recorded in git.
 
+## 2026-12-05: out-of-sample input files, ex-coupon window
+
+* **Fix:** one extra column in `quotes.csv` or `curve.csv` (an `isin`, say)
+  stopped the whole run, and one extra field in each term sheet rejected the
+  whole book. An extra name that looks like a misspelt or abbreviated known
+  one (`qty`, `cpn`, `settlment_lag`) is still refused, now with a guess; any
+  other is not used and is listed under `input_notes` in `summary.json` and
+  the console.
+* **Fix:** an ex-coupon window longer than a coupon period (a monthly bond
+  with `ex_coupon_days` 30) let a buyer settle after the next coupon's record
+  date and still be credited that coupon. Such a term sheet is now refused.
+  The convention sweep now refuses 80 more of its cases (one-day final stubs,
+  28 to 29 February, with a 3-day record window): 36,528 checked, 336
+  refused, no failures.
+* `make run DATA=/path/to/book` prices another folder in the container
+  (`make serve DATA=...` reads its holiday files).
+* The quote loop no longer rebuilds the set of known bonds for every quote,
+  which made it quadratic in book size.
+* 357 tests.
+
 ## 2026-12-05: API request strictness, `price` documented
 
 * **Fix:** the API ignored unknown top-level keys, so a misspelt

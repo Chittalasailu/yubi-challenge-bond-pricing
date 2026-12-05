@@ -174,11 +174,11 @@ class ZeroCurve:
         return float(np.dot(amts, self.df(ts)))
 
 
-def load_curve_csv(path: str | Path) -> ZeroCurve:
+def load_curve_csv(path: str | Path, notes: list[str] | None = None) -> ZeroCurve:
     """Read curve.csv. A bad row raises ValueError naming its line (the header is line 1)."""
     name = Path(path).name
     insts = []
-    for r in read_csv(path, ("kind", "tenor_years", "rate"), ("frequency",)):
+    for r in read_csv(path, ("kind", "tenor_years", "rate"), ("frequency",), notes=notes):
         row = r.values
         try:
             if r.problem:

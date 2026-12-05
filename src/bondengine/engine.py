@@ -38,6 +38,7 @@ INPUT_ERRORS = (ValueError, TypeError, KeyError, ArithmeticError)
 class Universe:
     bonds: dict[str, Bond]
     errors: list[dict]
+    notes: list[str]
 
 
 def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Universe:
@@ -46,6 +47,7 @@ def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Un
         raise ValueError("term_sheets.json must hold a JSON list")
     bonds: dict[str, Bond] = {}
     errors: list[dict] = []
+    ignored: dict[str, int] = defaultdict(int)     # unused field -> how many term sheets have it
     for i, item in enumerate(raw):
         # Same key quotes and trades use: surrounding spaces removed.
         bid = str(item.get("bond_id", f"#{i}")).strip() if isinstance(item, dict) else f"#{i}"
@@ -54,11 +56,16 @@ def load_term_sheets(path: str | Path, holidays: HolidayMap | None = None) -> Un
                 raise ValueError("term sheet must be an object")
             if bid in bonds:
                 raise ValueError("duplicate bond_id")
-            ts = TermSheet.from_dict(item)
+            extra: list[str] = []
+            ts = TermSheet.from_dict(item, extra)
             bonds[ts.bond_id] = Bond(ts, get_calendar(ts.calendar, holidays))
+            for k in extra:
+                ignored[k] += 1
         except INPUT_ERRORS as exc:
             errors.append({"bond_id": bid, "stage": "term_sheet", "reason": _reason(exc)})
-    return Universe(bonds, errors)
+    notes = [f"{Path(path).name}: field {k!r} not used (in {c} term sheet{'s' if c > 1 else ''})"
+             for k, c in sorted(ignored.items())]
+    return Universe(bonds, errors, notes)
 
 
 def _reason(exc: BaseException) -> str:
@@ -354,7 +361,7 @@ def _check_implied(row: dict, cfg: ValidationConfig) -> None:
         raise ValueError(f"{what} {value!r} outside sanity band [{lo}, {hi}]")
 
 
-def _load_curve(path: Path) -> tuple[ZeroCurve | None, list[dict]]:
+def _load_curve(path: Path, notes: list[str] | None = None) -> tuple[ZeroCurve | None, list[dict]]:
     """The discount curve, or None with a rejection row if curve.csv cannot be used.
 
     A bad curve costs only the Z-spread column. Prices, yields and risk do not
@@ -363,7 +370,7 @@ def _load_curve(path: Path) -> tuple[ZeroCurve | None, list[dict]]:
     if not path.exists():
         return None, []
     try:
-        return load_curve_csv(path), []
+        return load_curve_csv(path, notes), []
     except INPUT_ERRORS as exc:
         return None, [{"bond_id": "", "stage": "curve", "reason": f"curve not used, Z-spread left blank: "
                                                                    f"{_reason(exc)}"}]
@@ -401,7 +408,8 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
 
     # Holidays are scoped to this run; the global calendar registry is never modified.
     universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))
-    curve, curve_errors = _load_curve(data_dir / "curve.csv")
+    input_notes = list(universe.notes)
+    curve, curve_errors = _load_curve(data_dir / "curve.csv", input_notes)
     trades, bench = data_dir / "trades.csv", data_dir / "benchmark.csv"
     benchmark = load_benchmark_csv(bench, vcfg) if bench.exists() else None
     demand = estimate_demand(trades, universe.bonds, vcfg, benchmark) if trades.exists() else NO_DEMAND
@@ -411,8 +419,9 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     quote_rejections: list[dict] = []
     priced: list[dict] = []
     first_row: dict[tuple, int] = {}   # quote -> the row it first appeared on
-    for chk in load_quotes_csv(data_dir / "quotes.csv"):
-        validate(chk, set(universe.bonds), vcfg)
+    known_ids = universe.bonds.keys()
+    for chk in load_quotes_csv(data_dir / "quotes.csv", input_notes):
+        validate(chk, known_ids, vcfg)
         ident = chk.quote.bond_id if chk.quote else chk.bond_id
         if chk.ok:
             # The same quote twice (same bond, date, type, sides, size and source) is a
@@ -468,7 +477,8 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         "curve_pillars": 0 if curve is None else int(curve.times.size - 1),
         "pooled_demand_elasticity": None if pooled is None else round(pooled.elasticity, 6),
         "demand_warnings": len(demand_warnings),
+        "input_notes": input_notes,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
     return {"summary": summary, "priced": priced, "rejections": rejections, "warnings": demand_warnings,
-            "notes": demand.notes}
+            "notes": demand.notes, "input_notes": input_notes}

@@ -49,6 +49,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("\nDemand elasticity notes:")
         for n_ in res["notes"]:
             print(f"  {n_}")
+    if res.get("input_notes"):
+        print("\nInput notes:")
+        for n_ in res["input_notes"]:
+            print(f"  {n_}")
     if res["rejections"]:
         wr = max(len(r["bond_id"] or "?") for r in res["rejections"]) + 2
         print("\nRejected inputs (row = line number in the file, header = line 1):")

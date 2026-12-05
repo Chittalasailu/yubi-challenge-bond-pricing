@@ -13,6 +13,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
+from typing import Container
 
 from .dates import parse_date
 from .fileio import read_csv
@@ -144,10 +145,11 @@ def exact_mid(q: Quote) -> Fraction:
     return sum(sides, Fraction(0)) / len(sides)
 
 
-def load_quotes_csv(path: str | Path) -> list[QuoteCheck]:
+def load_quotes_csv(path: str | Path, notes: list[str] | None = None) -> list[QuoteCheck]:
     """Parse every row. A row that fails to parse becomes a rejected check."""
     out = []
-    for r in read_csv(path, ("bond_id", "trade_date", "quote_type", "bid", "ask"), ("quantity", "source")):
+    for r in read_csv(path, ("bond_id", "trade_date", "quote_type", "bid", "ask"), ("quantity", "source"),
+                      notes=notes):
         if r.problem:
             out.append(QuoteCheck(None, r.line, reasons=[r.problem], bond_id=r.values["bond_id"].strip()))
             continue
@@ -159,7 +161,7 @@ def load_quotes_csv(path: str | Path) -> list[QuoteCheck]:
     return out
 
 
-def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> QuoteCheck:
+def validate(check: QuoteCheck, known_ids: Container[str], cfg: ValidationConfig) -> QuoteCheck:
     q = check.quote
     if q is None:
         return check

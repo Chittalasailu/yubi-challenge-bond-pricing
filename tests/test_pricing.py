@@ -175,7 +175,7 @@ def test_invalid_yields_and_dates():
     {"maturity_date": "2019-01-01"}, {"frequency": 5}, {"coupon_rate": "-0.01"}, {"coupon_rate": "abc"},
     {"day_count": "ACT/999"}, {"face_value": "0"}, {"amortization": [["2025-01-15", "100"]]},
     {"amortization": [["2025-01-16", "10"]]}, {"call_schedule": [["2025-01-16", "100"]]},
-    {"frequency": 0}, {"unexpected": 1},
+    {"frequency": 0}, {"coupon_rat": "0.07"},
 ])
 def test_term_sheet_validation(bad):
     with pytest.raises(ValueError):
