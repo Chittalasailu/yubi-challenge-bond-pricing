@@ -1,0 +1,56 @@
+# Changelog
+
+The engine was written over three days, 3–5 December 2026. Each round of
+review found problems, and each round's fixes landed with tests for them.
+Dates and commits below are as recorded in git.
+
+## 2026-12-05: real-data instrument, weak identification, a stress-found fix
+
+* **Fix:** a 30E/360-ISDA bond maturing on a February month-end had its exact
+  last coupon 2/360 of a year short (4.2761 for 4.30), because 30E/360-ISDA
+  turns a February month-end start into the 30th but leaves the maturity date
+  alone, so maturity-to-maturity counted −2 days. The float kernel was right;
+  the exact schedule now agrees. Found by the Hypothesis stress profile and kept
+  as a regression test.
+* **Demand:** the IV instrument can come from the data a desk actually has.
+  `trades.csv` takes a `trade_date` column and `benchmark.csv` (`date,yield`)
+  gives the benchmark yield on or before each print's date. Prints the
+  benchmark cannot date are rejected, and a bad benchmark row stops the run
+  naming its line. The sample book now uses this path: a year of dated prints
+  against one benchmark series. The pooled IV estimate is −9.43 [−11.73, −7.13]
+  against a true −9, while OLS on the same prints gives +2.93.
+* **Demand:** a bond whose own first-stage F is below 10 (a weak instrument;
+  short bonds barely move with yield) uses the pooled value, not its own
+  estimate. A positive elasticity is a warning when it is significant or would
+  be used for pricing; a noisy positive own estimate that shrinkage pulls below
+  zero is a note in `elasticity.json` and the CLI.
+* 327 tests.
+
+## 2026-12-04: review fixes and former known limits
+
+* `42a3b49`, `33ff45c`, `781c7ef`, `017ee14`, `b5e00d5`: PAR stub coupons are
+  pro rata; the Z-spread is discounted from the curve date with forward rates;
+  demand elasticity by two-stage least squares on an instrument; trade-print
+  screen defaults set by simulation (`scripts/screen_study.py`); CI runs the
+  no-Docker scripts on Linux, macOS and Windows; MIT licence. 304 tests.
+* `34f210a`: submission details filled in.
+* `bbe8a25`: ex-coupon rebates on the notional the buyer keeps; mid-period
+  coupon steps apply from their date; month-end 30/360 bonds pay equal coupons;
+  one-sided quotes are rejected; one bad trade print can no longer move every
+  bond's elasticity; strict CSV and JSON intake naming file and line; the API
+  listen queue holds a burst on macOS. 286 tests.
+
+## 2026-12-03: first version and hardening
+
+* `453342a`: the engine: conventions, schedules, exact and vector pricing
+  kernels, curve bootstrap, demand elasticity, tests.
+* `eda2fdf`, `5b62274`, `7699999`, `cc914b8`: overflow-proof input handling,
+  run-scoped holidays, exact settlement amounts, coupons paid early by a
+  business-day rule go to the seller, wide yield quotes rejected, weekend
+  settlement refused by the API, strict term sheets and trade rows.
+* `0654cb5`: byte-order marks, unfittable curves and stalled API clients.
+* `f3dc7ea`, `0c48417`: clear error messages, plain-number CSV output, and a CI
+  job that builds the Docker image and runs `make run`.
+* `a53760e`, `d91e5c3`: config checked up front, bounded API load, base image
+  and requirements pinned by digest and hash, strict holiday and quote intake.
+  248 tests.
