@@ -6,6 +6,7 @@ consumer can tell "no price" from "price of zero".
 """
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass, field
 from datetime import date
@@ -211,3 +212,50 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
     if not r:
         check.mid = mid
     return check
+
+
+@dataclass(frozen=True)
+class Benchmark:
+    """A benchmark yield series (e.g. the 10-year government bond), one close a date.
+
+    It is the demand estimator's instrument: the market-wide yield moves a
+    bond's price through its duration but is not moved by demand for that one
+    bond. ``on(d)`` is the last close on or before ``d``.
+    """
+    dates: tuple[date, ...]
+    yields: tuple[float, ...]
+    name: str = "benchmark.csv"
+
+    def on(self, d: date) -> tuple[date, float] | None:
+        i = bisect.bisect_right(self.dates, d)
+        return None if i == 0 else (self.dates[i - 1], self.yields[i - 1])
+
+
+def load_benchmark_csv(path: str | Path, cfg: ValidationConfig) -> Benchmark:
+    """Read ``date,yield`` rows (decimal yields, e.g. 0.0652). Any bad row stops the run, naming the line.
+
+    A broken instrument series would quietly bias every elasticity, so unlike a
+    bad quote it is not skipped.
+    """
+    name = Path(path).name
+    seen: dict[date, int] = {}
+    pairs: list[tuple[date, float]] = []
+    for row in read_csv(path, ("date", "yield"), other_columns=True, comments=True):
+        where = f"{name} line {row.line}"
+        if row.problem:
+            raise ValueError(f"{where}: {row.problem}")
+        d = parse_date(row.values["date"], f"{where}: date")
+        y = _num(row.values["yield"], f"{where}: yield")
+        if y is None or not math.isfinite(y):
+            raise ValueError(f"{where}: yield must be a finite number, got {row.values['yield']!r}")
+        if not cfg.min_yield <= y <= cfg.max_yield:
+            raise ValueError(f"{where}: yield {y} outside sanity band [{cfg.min_yield}, {cfg.max_yield}]"
+                             + yield_hint(y, cfg.max_yield))
+        if d in seen:
+            raise ValueError(f"{where}: {d} already has a yield on line {seen[d]}")
+        seen[d] = row.line
+        pairs.append((d, y))
+    if not pairs:
+        raise ValueError(f"{name} has a header but no rows")
+    pairs.sort()
+    return Benchmark(tuple(d for d, _ in pairs), tuple(y for _, y in pairs), name)

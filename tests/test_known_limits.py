@@ -1,6 +1,9 @@
 """The former known limits, now fixed: PAR stub coupons on the curve, the
-Z-spread's time origin, simultaneity bias in demand elasticity (IV), and the
-trade-print screen's thresholds (checked by simulation)."""
+Z-spread's time origin, simultaneity bias in demand elasticity (IV, with the
+benchmark yield on each print's date as the instrument), weak identification
+and the sign of a noisy estimate, and the trade-print screen's thresholds
+(checked by simulation)."""
+import csv
 import json
 import math
 import shutil
@@ -12,9 +15,9 @@ import numpy as np
 import pytest
 
 from bondengine.curve import CurveInstrument, ZeroCurve, curve_dirty_price, z_spread
-from bondengine.elasticity import estimate_elasticity
-from bondengine.engine import run_pipeline
-from bondengine.marketdata import ValidationConfig
+from bondengine.elasticity import ElasticityEstimate, estimate_elasticity
+from bondengine.engine import WEAK_INSTRUMENT_F, run_pipeline, sign_messages
+from bondengine.marketdata import Benchmark, ValidationConfig, load_benchmark_csv
 from bondengine.synthetic import simulate_trades
 from tests.conftest import make_bond
 
@@ -138,25 +141,162 @@ def test_sample_book_is_fitted_by_iv_and_recovers_the_true_elasticity(sample_dir
     assert pooled["ols_elasticity"] > pooled["elasticity"] + 1.0
 
 
-def test_without_an_instrument_the_fit_is_ols_and_says_so(sample_dir, tmp_path):
+def _copy(sample_dir, tmp_path):
     data = tmp_path / "data"
     shutil.copytree(sample_dir, data)
-    lines = (data / "trades.csv").read_text(encoding="utf-8").splitlines()
-    (data / "trades.csv").write_text("\n".join(l.rsplit(",", 1)[0] for l in lines) + "\n", encoding="utf-8")
+    return data
+
+
+def _rewrite_trades(data, fn):
+    """Rewrite trades.csv row by row with fn(dict) -> dict (or None to drop the column set)."""
+    with open(data / "trades.csv", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    rows = [fn(r) for r in rows]
+    with open(data / "trades.csv", "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, list(rows[0]), lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def test_without_an_instrument_the_fit_is_ols_and_says_so(sample_dir, tmp_path):
+    data = _copy(sample_dir, tmp_path)
+    (data / "benchmark.csv").unlink()
     res = run_pipeline(data, tmp_path / "out")
-    pooled = json.loads((tmp_path / "out" / "elasticity.json").read_text())["pooled_fixed_effects"]
-    assert pooled["method"] == "OLS" and pooled["first_stage_f"] is None
-    assert any(w.startswith("trades.csv has no instrument column, so elasticities are OLS") for w in res["warnings"])
+    saved = json.loads((tmp_path / "out" / "elasticity.json").read_text())
+    assert saved["pooled_fixed_effects"]["method"] == "OLS" and saved["instrument"] == "none (OLS)"
+    assert any(w.startswith("trades.csv has no instrument, so elasticities are OLS") for w in res["warnings"])
+
+
+def test_a_benchmark_without_trade_dates_cannot_be_matched(sample_dir, tmp_path):
+    data = _copy(sample_dir, tmp_path)
+    _rewrite_trades(data, lambda r: {k: v for k, v in r.items() if k != "trade_date"})
+    res = run_pipeline(data, tmp_path / "out")
+    assert any(w.startswith("benchmark.csv is present but trades.csv has no trade_date column")
+               for w in res["warnings"])
+
+
+def test_an_instrument_column_gives_the_same_fit_as_the_benchmark_it_holds(sample_dir, tmp_path):
+    data = _copy(sample_dir, tmp_path)
+    with open(data / "benchmark.csv", encoding="utf-8") as fh:
+        bench = {r["date"]: r["yield"] for r in csv.DictReader(fh)}
+    via_bench = run_pipeline(data, tmp_path / "a")
+    _rewrite_trades(data, lambda r: {**r, "instrument": bench[r["trade_date"]]})
+    via_column = run_pipeline(data, tmp_path / "b")
+    a = json.loads((tmp_path / "a" / "elasticity.json").read_text())
+    b = json.loads((tmp_path / "b" / "elasticity.json").read_text())
+    assert (a["instrument"], b["instrument"]) == ("benchmark.csv", "instrument column")
+    assert b["pooled_fixed_effects"] == a["pooled_fixed_effects"]
+    assert "trades.csv has its own instrument column, so benchmark.csv is not used" in via_column["notes"]
+    assert via_bench["warnings"] == via_column["warnings"]
 
 
 def test_a_row_without_its_instrument_is_rejected(sample_dir, tmp_path):
-    data = tmp_path / "data"
-    shutil.copytree(sample_dir, data)
+    data = _copy(sample_dir, tmp_path)
+    _rewrite_trades(data, lambda r: {**r, "instrument": "0.065"})
     with open(data / "trades.csv", "a", encoding="utf-8") as fh:
-        fh.write("SYN-GSEC-718-2034,98.1,1000,\nSYN-GSEC-718-2034,98.1,1000,abc\n")
+        fh.write("SYN-GSEC-718-2034,2026-12-01,98.1,1000,\nSYN-GSEC-718-2034,2026-12-01,98.1,1000,abc\n")
     rej = {r["stage"]: r["reason"] for r in run_pipeline(data, tmp_path / "out")["rejections"]}
-    assert rej["trades row 819"].startswith("instrument is missing")
-    assert rej["trades row 820"] == "instrument 'abc' is not a number"
+    assert rej["trades row 810"].startswith("instrument is missing")
+    assert rej["trades row 811"] == "instrument 'abc' is not a number"
+
+
+# ------------------------------------------------- the benchmark yield as instrument
+def test_each_print_uses_the_last_benchmark_close_on_or_before_its_date():
+    bm = Benchmark((date(2026, 11, 26), date(2026, 11, 27), date(2026, 11, 30)), (0.0650, 0.0652, 0.0649))
+    assert bm.on(date(2026, 11, 27)) == (date(2026, 11, 27), 0.0652)
+    assert bm.on(date(2026, 11, 29)) == (date(2026, 11, 27), 0.0652)     # Sunday: Friday's close
+    assert bm.on(date(2026, 11, 25)) is None
+
+
+@pytest.mark.parametrize("row,reason", [
+    ("SYN-GSEC-718-2034,2026-12-02,98.1,1000", "trade_date 2026-12-02 is after as-of 2026-12-01"),
+    ("SYN-GSEC-718-2034,01/12/2026,98.1,1000", "trade_date '01/12/2026' is not a YYYY-MM-DD date"),
+    ("SYN-GSEC-718-2034,,98.1,1000", "trade_date '' is not a YYYY-MM-DD date"),
+    ("SYN-GSEC-718-2034,2025-01-06,98.1,1000",
+     "no benchmark yield on or before 2025-01-06 (benchmark.csv starts 2025-10-27)"),
+])
+def test_a_print_the_benchmark_cannot_date_is_rejected(sample_dir, tmp_path, row, reason):
+    data = _copy(sample_dir, tmp_path)
+    with open(data / "trades.csv", "a", encoding="utf-8") as fh:
+        fh.write(row + "\n")
+    rej = {r["stage"]: r["reason"] for r in run_pipeline(data, tmp_path / "out")["rejections"]}
+    assert rej["trades row 810"] == reason
+
+
+def test_a_print_after_a_gap_in_the_benchmark_is_rejected(sample_dir, tmp_path):
+    data = _copy(sample_dir, tmp_path)
+    lines = (data / "benchmark.csv").read_text(encoding="utf-8").splitlines()
+    kept = [l for l in lines if not "2026-11-20" <= l[:10] <= "2026-11-30"]   # a missing fortnight
+    (data / "benchmark.csv").write_text("\n".join(kept) + "\n", encoding="utf-8")
+    with open(data / "trades.csv", "a", encoding="utf-8") as fh:
+        fh.write("SYN-GSEC-718-2034,2026-11-30,98.1,1000\n")
+    rej = {r["stage"]: r["reason"] for r in run_pipeline(data, tmp_path / "out")["rejections"]}
+    assert rej["trades row 810"] == ("latest benchmark yield before 2026-11-30 is from 2026-11-19, "
+                                     "11 days earlier (max_staleness_days 5)")
+
+
+@pytest.mark.parametrize("body,message", [
+    ("date,yield\n2026-11-30,6.52\n", "benchmark.csv line 2: yield 6.52 outside sanity band [-0.1, 2.0] "
+                                      "(yields are decimals: 0.08 means 8%)"),
+    ("date,yield\n2026-11-30,0.065\n2026-11-30,0.066\n", "benchmark.csv line 3: 2026-11-30 already has a "
+                                                          "yield on line 2"),
+    ("date,yield\n30-11-2026,0.065\n", "benchmark.csv line 2: date '30-11-2026' is not a YYYY-MM-DD date"),
+    ("date,yield\n2026-11-30,\n", "benchmark.csv line 2: yield must be a finite number, got ''"),
+    ("date,yield\n2026-11-30,nan\n", "benchmark.csv line 2: yield must be a finite number, got 'nan'"),
+    ("date,yield\n", "benchmark.csv has a header but no rows"),
+    ("day,yield\n2026-11-30,0.065\n", "no 'date' column"),
+])
+def test_a_bad_benchmark_file_stops_the_run_naming_the_line(sample_dir, tmp_path, body, message):
+    data = _copy(sample_dir, tmp_path)
+    (data / "benchmark.csv").write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError) as exc:
+        run_pipeline(data, tmp_path / "out")
+    assert message in str(exc.value)
+
+
+def test_benchmark_comment_lines_and_extra_columns_are_allowed(tmp_path):
+    (tmp_path / "b.csv").write_text("date,yield,source\n# closing levels\n2026-11-30,0.065,x\n",
+                                    encoding="utf-8")
+    bm = load_benchmark_csv(tmp_path / "b.csv", ValidationConfig(as_of=date(2026, 12, 1)))
+    assert bm.dates == (date(2026, 11, 30),) and bm.yields == (0.065,)
+
+
+# ------------------------------------------------- weak identification and the sign of a noisy estimate
+def test_a_weakly_identified_bond_uses_the_pooled_value(sample_dir, tmp_path):
+    res = run_pipeline(sample_dir, tmp_path / "out")
+    saved = json.loads((tmp_path / "out" / "elasticity.json").read_text())
+    pooled = saved["pooled_fixed_effects"]["elasticity"]
+    for bid in ("SYN-FINAL-PERIOD-2027", "SYN-ZCB-2028"):        # 2.5 and 13 months to maturity
+        assert bid not in saved["per_bond"]
+        assert any(w.startswith(f"{bid}: weak instrument (first-stage F ") for w in res["warnings"])
+        rows = [r for r in res["priced"] if r["bond_id"] == bid]
+        assert rows and all(r["demand_elasticity_price"] == pooled for r in rows)
+    assert all(v["first_stage_f"] >= WEAK_INSTRUMENT_F for v in saved["per_bond"].values())
+
+
+def _est(value, lo, hi):
+    return ElasticityEstimate(value, 1.0, lo, hi, 0.1, 50, 1, 0.95, "IV", 50.0, value)
+
+
+def test_a_noisy_positive_estimate_that_pricing_does_not_use_is_a_note():
+    warnings, notes = sign_messages([("B", _est(3.0, -5.0, 11.0))], {"B": (-8.0, 0.1)})
+    assert warnings == [] and notes == [
+        "B: own estimate +3 is positive but not significant (interval -5 to +11); shrinkage towards "
+        "the pooled value gives -8, which pricing uses"]
+
+
+@pytest.mark.parametrize("est,shrunk", [
+    (_est(3.0, 1.0, 5.0), (-8.0, 0.1)),        # significant: the data say demand rises with price
+    (_est(3.0, -5.0, 11.0), (0.5, 0.9)),       # not significant, but pricing would use a positive value
+])
+def test_a_positive_estimate_that_is_significant_or_used_is_a_warning(est, shrunk):
+    warnings, notes = sign_messages([("B", est)], {"B": shrunk})
+    assert notes == [] and len(warnings) == 1 and "B: demand elasticity +3 is positive" in warnings[0]
+
+
+def test_a_positive_pooled_estimate_is_always_a_warning():
+    warnings, notes = sign_messages([("pooled (all bonds)", _est(2.0, -1.0, 5.0))], {})
+    assert notes == [] and warnings[0].startswith("pooled (all bonds): demand elasticity +2 is positive")
 
 
 # ------------------------------------------------- trade-screen thresholds, by simulation
@@ -171,3 +311,10 @@ def test_screen_defaults_reject_no_clean_print_and_every_decimal_shift():
         assert screen_study.detection(dev, mads, screen_study.ERRORS[name], reps=12) == 1.0
     # A fixed 15% band would wrongly reject prints of long, volatile bonds.
     assert screen_study.false_rejections(0.15, mads, reps=12)[0] > 100
+
+
+def test_the_simulator_takes_given_yield_moves():
+    t = simulate_trades(np.random.default_rng(1), "B", 100.0, 5.0, -9.0, 3, yield_moves=[0.0, 0.01, -0.01])
+    assert [x["instrument"] for x in t] == [0.0, 0.01, -0.01]
+    with pytest.raises(ValueError, match="yield_moves needs 4 values, got 3"):
+        simulate_trades(np.random.default_rng(1), "B", 100.0, 5.0, -9.0, 4, yield_moves=[0.0, 0.01, -0.01])

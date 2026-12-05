@@ -23,7 +23,8 @@ from .elasticity import (ElasticityEstimate, estimate_elasticity, screen_prices,
                          sign_warning, yield_elasticity_of_demand)
 from .fileio import read_csv, read_json
 from .instrument import Bond, TermSheet
-from .marketdata import QuoteCheck, ValidationConfig, exact_mid, load_quotes_csv, validate
+from .marketdata import (Benchmark, QuoteCheck, ValidationConfig, exact_mid, load_benchmark_csv,
+                         load_quotes_csv, validate)
 from .pricing import PriceResult, price_from_yield, price_to_worst, yield_from_price, yield_to_worst
 
 PAISA = Decimal("0.01")
@@ -118,30 +119,67 @@ def _trade_row_problem(row: dict, bonds: dict[str, Bond]) -> tuple[str | None, f
 WEAK_INSTRUMENT_F = 10.0   # first-stage F below this: the usual rule of thumb for a weak instrument
 
 
-def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationConfig
-                    ) -> tuple[ElasticityEstimate | None, dict[str, ElasticityEstimate], list[dict], list[str]]:
+@dataclass
+class DemandFit:
+    """What the trade prints say about demand, and how far to trust it.
+
+    ``per_bond`` holds only the estimates kept as a bond's own: a bond with too
+    few prints, an unidentified fit or a weak instrument uses the pooled value.
+    ``shrunk`` maps each kept bond to (value used for pricing, weight on its own
+    estimate). ``warnings`` need action; ``notes`` explain a number without
+    needing any.
+    """
+    pooled: ElasticityEstimate | None
+    per_bond: dict[str, ElasticityEstimate]
+    shrunk: dict[str, tuple[float, float]]
+    rejections: list[dict]
+    warnings: list[str]
+    notes: list[str]
+    instrument: str          # "instrument column", "benchmark.csv" or "none (OLS)"
+
+
+NO_DEMAND = DemandFit(None, {}, {}, [], [], [], "none (OLS)")
+
+
+def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationConfig,
+                    benchmark: Benchmark | None = None) -> DemandFit:
     """Fit demand elasticity from trade prints.
 
-    Returns (pooled, per_bond, rejections, warnings). Each unusable row,
-    including a price far from the bond's other prints, comes back as a
-    rejection with a reason. With an ``instrument`` column the fit is IV
-    (two-stage least squares), otherwise OLS. A bond left without its own
-    estimate, a weak instrument, OLS itself, and any positive elasticity come
-    back as warnings.
+    Each unusable row, including a price far from the bond's other prints,
+    comes back as a rejection with a reason. The fit is IV (two-stage least
+    squares) when there is an instrument: an ``instrument`` column in
+    trades.csv, or else the benchmark yield on each print's ``trade_date``.
+    Without one it is OLS, with a warning.
+
+    A per-bond IV fit whose first-stage F is below ``WEAK_INSTRUMENT_F`` is not
+    kept: a weak instrument biases IV towards OLS and makes its interval
+    unreliable, so that bond uses the pooled value. A positive elasticity is a
+    warning when it is significant or when it is the value pricing would use;
+    a positive but insignificant own estimate that shrinkage pulls below zero
+    is a note.
     """
     rows = read_csv(trades_path, ("bond_id", "price", "quantity"), other_columns=True)
-    has_iv = bool(rows) and "instrument" in rows[0].values
+    cols = rows[0].values if rows else {}
+    has_dates = "trade_date" in cols
+    source = ("instrument column" if "instrument" in cols else
+              "benchmark.csv" if benchmark is not None and has_dates else "none (OLS)")
     by_bond: dict[str, list[tuple[float, float, int, float]]] = defaultdict(list)
     rejections: list[dict] = []
     warnings: list[str] = []
+    notes: list[str] = []
     for r in rows:
         bid = r.values["bond_id"].strip()
         reason, p, q = (r.problem, 0.0, 0.0) if r.problem else _trade_row_problem(r.values, bonds)
         if reason is None and not cfg.min_price <= p <= cfg.max_price:
             reason = f"price {p:g} outside sanity band [{cfg.min_price}, {cfg.max_price}]"
+        traded = None
+        if reason is None and has_dates:
+            reason, traded = _print_date(r.values["trade_date"], cfg)
         z = 0.0
-        if reason is None and has_iv:
+        if reason is None and source == "instrument column":
             reason, z = _instrument_value(r.values["instrument"])
+        elif reason is None and source == "benchmark.csv":
+            reason, z = _benchmark_value(benchmark, traded, cfg)
         if reason is not None:
             rejections.append({"bond_id": bid, "stage": f"trades row {r.line}", "reason": reason})
             continue
@@ -151,10 +189,11 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationCo
         rejections += [{"bond_id": bid, "stage": f"trades row {o[2]}", "reason": why}
                        for o, why in zip(obs, flags) if why]
         by_bond[bid] = [o for o, why in zip(obs, flags) if not why]
+    iv = source != "none (OLS)"
 
     def fit(obs, groups=None) -> ElasticityEstimate:
         return estimate_elasticity([o[0] for o in obs], [o[1] for o in obs], groups,
-                                   instruments=[o[3] for o in obs] if has_iv else None)
+                                   instruments=[o[3] for o in obs] if iv else None)
 
     per_bond: dict[str, ElasticityEstimate] = {}
     for bid, obs in sorted(by_bond.items()):
@@ -163,9 +202,16 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationCo
                             f"the pooled elasticity is used")
             continue
         try:
-            per_bond[bid] = fit(obs)
+            e = fit(obs)
         except ValueError as exc:
             warnings.append(f"{bid}: no elasticity of its own ({exc}); the pooled elasticity is used")
+            continue
+        if e.first_stage_f is not None and e.first_stage_f < WEAK_INSTRUMENT_F:
+            warnings.append(f"{bid}: weak instrument (first-stage F {e.first_stage_f:.1f}, below "
+                            f"{WEAK_INSTRUMENT_F:g}), so its own IV estimate {e.elasticity:+.4g} is not used; "
+                            f"the pooled elasticity is")
+            continue
+        per_bond[bid] = e
     pooled = None
     flat = [(bid, o) for bid, obs in sorted(by_bond.items()) for o in obs]
     if flat:
@@ -173,18 +219,65 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationCo
             pooled = fit([o for _, o in flat], [bid for bid, _ in flat])
         except ValueError as exc:
             warnings.append(f"pooled demand elasticity not estimated ({exc}); demand columns are left blank")
-    if rows and not has_iv:
-        warnings.append("trades.csv has no instrument column, so elasticities are OLS. OLS assumes prices "
-                        "do not respond to demand; where they do (simultaneity) it is biased towards zero. "
-                        "Add an instrument column (e.g. the benchmark yield change) for an IV estimate")
+    if rows and not iv:
+        why = ("benchmark.csv is present but trades.csv has no trade_date column to match it on"
+               if benchmark is not None else "trades.csv has no instrument")
+        warnings.append(f"{why}, so elasticities are OLS. OLS assumes prices do not respond to demand; "
+                        f"where they do (simultaneity) it is biased towards zero. Add a trade_date column "
+                        f"and a benchmark.csv (date,yield), or an instrument column, for an IV estimate")
+    if benchmark is not None and source == "instrument column":
+        notes.append("trades.csv has its own instrument column, so benchmark.csv is not used")
+    if pooled is not None and pooled.first_stage_f is not None and pooled.first_stage_f < WEAK_INSTRUMENT_F:
+        warnings.append(f"pooled (all bonds): weak instrument (first-stage F {pooled.first_stage_f:.1f}, below "
+                        f"{WEAK_INSTRUMENT_F:g}); the IV estimate and its interval are unreliable")
+    shrunk = shrink_to_pooled(per_bond, pooled) if pooled is not None else {}
     fits = ([("pooled (all bonds)", pooled)] if pooled is not None else []) + sorted(per_bond.items())
+    sign_w, sign_n = sign_messages(fits, shrunk)
+    return DemandFit(pooled, per_bond, shrunk, rejections, warnings + sign_w, notes + sign_n, source)
+
+
+def sign_messages(fits: list[tuple[str, ElasticityEstimate]], shrunk: dict[str, tuple[float, float]]
+                  ) -> tuple[list[str], list[str]]:
+    """(warnings, notes) about positive elasticities.
+
+    A positive estimate is a warning when its interval excludes 0, or when it is
+    the value pricing uses. An own estimate that is positive but not significant,
+    and that shrinkage pulls to zero or below, is only a note: the data cannot
+    tell it from a negative one, and it is not what pricing uses.
+    """
+    warnings, notes = [], []
     for label, e in fits:
-        if e.first_stage_f is not None and e.first_stage_f < WEAK_INSTRUMENT_F:
-            warnings.append(f"{label}: weak instrument (first-stage F {e.first_stage_f:.1f}, below "
-                            f"{WEAK_INSTRUMENT_F:g}); the IV estimate is unreliable, and its wide error "
-                            f"shrinks it towards the pooled value")
-    warnings += [w for w in (sign_warning(label, e.elasticity, (e.ci_low, e.ci_high)) for label, e in fits) if w]
-    return pooled, per_bond, rejections, warnings
+        used = shrunk[label][0] if label in shrunk else e.elasticity
+        if e.elasticity > 0 and e.ci_low <= 0 and used <= 0:
+            notes.append(f"{label}: own estimate {e.elasticity:+.4g} is positive but not significant "
+                         f"(interval {e.ci_low:+.4g} to {e.ci_high:+.4g}); shrinkage towards the pooled "
+                         f"value gives {used:+.4g}, which pricing uses")
+            continue
+        w = sign_warning(label, e.elasticity, (e.ci_low, e.ci_high))
+        if w:
+            warnings.append(w)
+    return warnings, notes
+
+
+def _print_date(raw: str, cfg: ValidationConfig) -> tuple[str | None, date | None]:
+    try:
+        d = parse_date(raw or "", "trade_date")
+    except ValueError as exc:
+        return str(exc), None
+    if d > cfg.as_of:
+        return f"trade_date {d} is after as-of {cfg.as_of}", None
+    return None, d
+
+
+def _benchmark_value(bm: Benchmark, traded: date, cfg: ValidationConfig) -> tuple[str | None, float]:
+    hit = bm.on(traded)
+    if hit is None:
+        return f"no benchmark yield on or before {traded} ({bm.name} starts {bm.dates[0]})", 0.0
+    seen, y = hit
+    if (traded - seen).days > cfg.max_staleness_days:
+        return (f"latest benchmark yield before {traded} is from {seen}, {(traded - seen).days} days earlier "
+                f"(max_staleness_days {cfg.max_staleness_days})"), 0.0
+    return None, y
 
 
 def _instrument_value(raw: str) -> tuple[str | None, float]:
@@ -309,10 +402,11 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
     # Holidays are scoped to this run; the global calendar registry is never modified.
     universe = load_term_sheets(data_dir / "term_sheets.json", load_market_holidays(data_dir))
     curve, curve_errors = _load_curve(data_dir / "curve.csv")
-    trades = data_dir / "trades.csv"
-    pooled, per_bond, trade_rejections, demand_warnings = (
-        estimate_demand(trades, universe.bonds, vcfg) if trades.exists() else (None, {}, [], []))
-    shrunk = shrink_to_pooled(per_bond, pooled) if pooled is not None else {}
+    trades, bench = data_dir / "trades.csv", data_dir / "benchmark.csv"
+    benchmark = load_benchmark_csv(bench, vcfg) if bench.exists() else None
+    demand = estimate_demand(trades, universe.bonds, vcfg, benchmark) if trades.exists() else NO_DEMAND
+    pooled, per_bond, shrunk = demand.pooled, demand.per_bond, demand.shrunk
+    trade_rejections, demand_warnings = demand.rejections, demand.warnings
 
     quote_rejections: list[dict] = []
     priced: list[dict] = []
@@ -362,7 +456,9 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         "pooled_fixed_effects": pooled.as_dict() if pooled else None,
         "per_bond": {k: {**v.as_dict(), "shrunk_elasticity": shrunk[k][0], "shrinkage_weight": shrunk[k][1]}
                      for k, v in per_bond.items()},
+        "instrument": demand.instrument,
         "warnings": demand_warnings,
+        "notes": demand.notes,
     }
     (out_dir / "elasticity.json").write_text(json.dumps(elasticity, indent=2, sort_keys=True), encoding="utf-8")
     summary = {
@@ -374,4 +470,5 @@ def run_pipeline(data_dir: str | Path, out_dir: str | Path) -> dict:
         "demand_warnings": len(demand_warnings),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
-    return {"summary": summary, "priced": priced, "rejections": rejections, "warnings": demand_warnings}
+    return {"summary": summary, "priced": priced, "rejections": rejections, "warnings": demand_warnings,
+            "notes": demand.notes}

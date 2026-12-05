@@ -4,10 +4,12 @@
 
 Term sheets are hand-written to cover the supported conventions. Quotes are
 priced off the sample curve plus a seeded random credit spread. Trade prints
-are drawn with a known elasticity so the estimator can be checked against it;
-demand also moves their prices, and each carries the benchmark yield move that
-drove it as an `instrument`, so the IV estimate can be checked against OLS.
-All identifiers and issuers are synthetic.
+are drawn with a known elasticity so the estimator can be checked against it.
+Each print has a trade date in the last year; its price moves with
+a shared benchmark yield (benchmark.csv, a random walk) through the bond's
+duration, and demand also moves it. The engine looks up the benchmark yield
+on each print's date as its instrument, as it would with real data, so the IV
+estimate can be checked against OLS. All identifiers and issuers are synthetic.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from bondengine.calendars import get_calendar, load_market_holidays  # noqa: E402
 from bondengine.curve import load_curve_csv  # noqa: E402
 from bondengine.instrument import Bond, TermSheet  # noqa: E402
 from bondengine.pricing import price_from_yield  # noqa: E402
@@ -34,6 +37,9 @@ TRUE_ELASTICITY = -9.0
 # Demand also moves the price (a buyer wanting size pays up), as in a real market.
 # This is what biases OLS; the benchmark yield move written as `instrument` does not.
 PRICE_IMPACT = 0.02
+BENCHMARK_START = 0.0650       # the sample curve's 10-year par rate
+BENCHMARK_DAILY_VOL = 0.0004   # 4 bp a day, typical for a 10-year government yield
+TRADE_WINDOW_DAYS = 250        # a year of business days, the usual history for a trade-data estimate
 
 TERM_SHEETS = [
     {"bond_id": "SYN-GSEC-718-2034", "issuer": "Sovereign (synthetic)", "issue_date": "2024-07-24",
@@ -106,6 +112,9 @@ def main() -> None:
 
     curve = load_curve_csv(OUT / "curve.csv")
     rng = np.random.default_rng(SEED)
+    trng = np.random.default_rng(SEED + 1)    # trades have their own stream, so they never move the quotes
+    bench = benchmark_series(trng)
+    bench_on = dict(bench)
     quotes, trades = [], []
     for raw in TERM_SHEETS:
         try:
@@ -129,9 +138,15 @@ def main() -> None:
                 quotes.append([raw["bond_id"], str(trade_date), "CLEAN_PRICE", f"{r.clean - half:.4f}",
                                f"{r.clean + half:.4f}", f"{qty:.0f}", "dealer-1"])
             if lag == 0:
-                for t in simulate_trades(rng, raw["bond_id"], r.clean, r.modified_duration,
-                                         TRUE_ELASTICITY, n=int(rng.integers(40, 90)), price_impact=PRICE_IMPACT):
-                    trades.append([t["bond_id"], t["price"], t["quantity"], t["instrument"]])
+                window = [d for d, _ in bench[-TRADE_WINDOW_DAYS:]
+                          if d > bond.ts.issue_date and bond.calendar.is_business_day(d)]
+                n = int(trng.integers(40, 90))
+                days = sorted(window[i] for i in trng.integers(0, len(window), n))
+                moves = [bench_on[d] - bench_on[AS_OF] for d in days]   # yield then, relative to today
+                for d, t in zip(days, simulate_trades(trng, raw["bond_id"], r.clean, r.modified_duration,
+                                                      TRUE_ELASTICITY, n, price_impact=PRICE_IMPACT,
+                                                      yield_moves=moves)):
+                    trades.append([t["bond_id"], str(d), t["price"], t["quantity"]])
     # Deliberately bad rows: each must be rejected with a reason.
     quotes += [
         ["SYN-NCD-785-2029", str(AS_OF), "CLEAN_PRICE", "101.50", "100.90", "5000000", "crossed"],
@@ -149,9 +164,22 @@ def main() -> None:
         w.writerows(quotes)
     with open(OUT / "trades.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(["bond_id", "price", "quantity", "instrument"])
+        w.writerow(["bond_id", "trade_date", "price", "quantity"])
         w.writerows(trades)
-    print(f"wrote {len(quotes)} quotes and {len(trades)} trades to {OUT}")
+    with open(OUT / "benchmark.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(["date", "yield"])
+        w.writerows([str(d), f"{y:.6f}"] for d, y in bench)
+    print(f"wrote {len(quotes)} quotes, {len(trades)} trades and {len(bench)} benchmark closes to {OUT}")
+
+
+def benchmark_series(rng: np.random.Generator) -> list[tuple[date, float]]:
+    """Daily benchmark closes on IN business days over ~13 months to AS_OF, rounded as published."""
+    cal = get_calendar("IN", load_market_holidays(OUT))
+    days = [d for d in (date.fromordinal(AS_OF.toordinal() - k) for k in range(400, -1, -1))
+            if cal.is_business_day(d)]
+    path = BENCHMARK_START + np.cumsum(rng.normal(0.0, BENCHMARK_DAILY_VOL, len(days)))
+    return [(d, round(float(y), 6)) for d, y in zip(days, path)]
 
 
 if __name__ == "__main__":

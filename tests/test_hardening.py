@@ -166,9 +166,9 @@ def test_api_server_uses_the_holiday_files(api, sample_dir):
 def test_clean_mid_and_settlement_amount_are_exact(sample_dir, tmp_path):
     res = run_pipeline(sample_dir, tmp_path / "out")
     row = next(r for r in res["priced"] if r["bond_id"] == "SYN-NCD-785-2029" and r["trade_date"] == "2026-12-01")
-    assert row["clean_mid"] == 100.32095                      # (100.2620 + 100.3799) / 2, no float residue
+    assert row["clean_mid"] == 102.18235                      # (102.1222 + 102.2425) / 2, no float residue
     accrued = Fraction(785, 100) * Fraction(262, 365)         # ACT/ACT-SEBI, 15-Mar to 02-Dec, 365 basis
-    paise = (Fraction("100.32095") + accrued) * 10_000_000
+    paise = (Fraction("102.18235") + accrued) * 5_000_000
     assert Decimal(row["settlement_amount"]) == Decimal(round(paise)) / 100
 
 
