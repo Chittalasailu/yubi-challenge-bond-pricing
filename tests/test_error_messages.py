@@ -55,6 +55,32 @@ def test_term_sheet_errors_give_the_values_not_the_bond_id(sample_dir, tmp_path)
         TermSheet.from_dict({**SHEET, "coupon_rate": "7.85"})
 
 
+SHAPE = 'expected [date, value] or {"date": ..., "value": ...}, got '
+
+
+@pytest.mark.parametrize("field,value,expected", [
+    ("call_schedule", 5, "call_schedule: expected a list of [date, value] pairs, got 5"),
+    ("call_schedule", [["2027-03-15"]], "call_schedule entry 1: " + SHAPE + '["2027-03-15"]'),
+    ("call_schedule", [{"date": "2027-03-15", "price": 100}],
+     "call_schedule entry 1: " + SHAPE + '{"date": "2027-03-15", "price": 100}'),
+    ("amortization", [["2027-03-15", "40"], "2028-03-15"], "amortization entry 2: " + SHAPE + '"2028-03-15"'),
+    ("coupon_steps", [["2026-03-15", "abc"]], "coupon_steps entry 1 value: not a number: 'abc'"),
+    ("coupon_steps", [["15/03/2026", "0.08"]], "coupon_steps entry 1 date '15/03/2026' is not a YYYY-MM-DD date"),
+], ids=["not-a-list", "value-missing", "wrong-key", "bare-date", "bad-value", "bad-date"])
+def test_dated_list_errors_name_the_field_and_the_entry(field, value, expected):
+    # These used to surface Python internals: "'int' object is not iterable",
+    # "not enough values to unpack (expected 2, got 1)", "not a number: None".
+    with pytest.raises(ValueError) as exc:
+        TermSheet.from_dict({**SHEET, field: value})
+    assert str(exc.value) == expected
+
+
+def test_dated_lists_take_pairs_or_date_value_objects():
+    pairs = TermSheet.from_dict({**SHEET, "call_schedule": [["2027-03-15", "100.5"]]})
+    objects = TermSheet.from_dict({**SHEET, "call_schedule": [{"date": "2027-03-15", "value": "100.5"}]})
+    assert pairs.call_schedule == objects.call_schedule and len(pairs.call_schedule) == 1
+
+
 def test_api_explains_a_percent_yield_and_a_matured_bond():
     with pytest.raises(ValueError, match="0.08 means 8%"):
         handle_price({"term_sheet": SHEET, "trade_date": "2026-12-01", "yield": 8})

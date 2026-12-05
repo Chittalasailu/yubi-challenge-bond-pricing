@@ -18,7 +18,13 @@ Dates and commits below are as recorded in git.
 * The README documents the `price` command (`--term-sheet`, `--settle`,
   `--price` or `--yield`), and a test runs it as shown. The README's
   `.\run.ps1` had lost its backslash to a line break; restored.
-* 346 tests.
+* A malformed `coupon_steps`, `amortization` or `call_schedule` entry gave
+  Python internals ("'int' object is not iterable", "not enough values to
+  unpack", or "not a number: None" for a `{"date", "price"}` object). Each
+  entry must now be a `[date, value]` pair or a `{"date", "value"}` object, and
+  the error names the field and entry number. The README's test list is
+  brought up to date.
+* 353 tests.
 
 ## 2026-12-05: message wording
 

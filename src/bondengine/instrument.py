@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bisect
+import json
 import math
 from dataclasses import dataclass, fields
 from datetime import date
@@ -70,14 +71,31 @@ def _bool(value: Any, name: str) -> bool:
     raise ValueError(f"{name}: expected true or false, got {value!r}")
 
 
+def _shown(value: Any) -> str:
+    """A bad input as the user wrote it (JSON), shortened for an error message."""
+    try:
+        text = json.dumps(value, default=str)
+    except (TypeError, ValueError):
+        text = repr(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
 def _dated_pairs(raw: Any, name: str) -> tuple[tuple[date, Decimal], ...]:
+    """``[[date, value], ...]``, or ``{"date": ..., "value": ...}`` objects; anything else is named and refused."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{name}: expected a list of [date, value] pairs, got {_shown(raw)}")
     out = []
-    for item in raw or ():
-        if isinstance(item, dict):
-            d, v = item.get("date"), item.get("value")
-        else:
+    for k, item in enumerate(raw, 1):
+        if isinstance(item, dict) and set(item) == {"date", "value"}:
+            d, v = item["date"], item["value"]
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
             d, v = item
-        out.append((parse_date(d, f"{name} date"), _dec(v, name)))
+        else:
+            raise ValueError(f"{name} entry {k}: expected [date, value] or "
+                             f"{{\"date\": ..., \"value\": ...}}, got {_shown(item)}")
+        out.append((parse_date(d, f"{name} entry {k} date"), _dec(v, f"{name} entry {k} value")))
     out.sort(key=lambda p: p[0])
     if len({d for d, _ in out}) != len(out):
         raise ValueError(f"{name}: duplicate dates")
