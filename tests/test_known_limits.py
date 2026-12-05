@@ -137,7 +137,7 @@ def test_sample_book_is_fitted_by_iv_and_recovers_the_true_elasticity(sample_dir
     run_pipeline(sample_dir, tmp_path / "out")
     pooled = json.loads((tmp_path / "out" / "elasticity.json").read_text())["pooled_fixed_effects"]
     assert pooled["method"] == "IV" and pooled["first_stage_f"] > 100
-    assert pooled["ci_low"] < -9.0 < pooled["ci_high"]       # the generator's TRUE_ELASTICITY
+    assert pooled["ci_low"] < -9.0 < pooled["ci_high"]       # the generator's MEAN_TRUE_ELASTICITY
     assert pooled["ols_elasticity"] > pooled["elasticity"] + 1.0
 
 
@@ -336,3 +336,13 @@ def test_an_invalid_instrument_breaks_iv_as_documented():
     from elasticity_study import study
     r = study("bad instrument", reps=60)
     assert r["iv_cover"] < 0.2 and r["iv_mean"] < -11.0
+
+
+def test_sample_book_pools_bonds_partially_and_keeps_their_order(sample_dir, tmp_path):
+    # The generator gives each bond its own true elasticity (-12 for SYN-EOM-FEB-2036,
+    # -6 for SYN-ISDA-BACKSTUB-2035), so shrinkage keeps part of each bond's own estimate.
+    run_pipeline(sample_dir, tmp_path / "out")
+    per_bond = json.loads((tmp_path / "out" / "elasticity.json").read_text())["per_bond"]
+    assert all(0 < v["shrinkage_weight"] < 1 for v in per_bond.values())
+    used = {k: v["shrunk_elasticity"] for k, v in per_bond.items()}
+    assert used["SYN-EOM-FEB-2036"] < used["SYN-ISDA-BACKSTUB-2035"] and len(set(used.values())) == len(used)

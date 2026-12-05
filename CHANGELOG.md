@@ -4,6 +4,25 @@ The engine was written over three days, 3–5 December 2026. Each round of
 review found problems, and each round's fixes landed with tests for them.
 Dates and commits below are as recorded in git.
 
+## 2026-12-06: realistic sample book, quote quantity
+
+* The sample quotes drew a new credit spread every day, so a bond's price
+  jumped up to 4% overnight (AMORT 104.78 to 100.47). Each bond now has one
+  spread, and yesterday's quote differs from today's by the benchmark's move
+  plus 2 bp of noise. The callable bond's yield quote is its yield to worst,
+  as the engine reads it, not its maturity yield.
+* Every sample bond was drawn with the same true elasticity (−9), so partial
+  pooling correctly put all its weight on the pooled value and every bond
+  showed −9.43. Each bond now has its own (−5 to −13, averaging −9): weights
+  range from 0.04 to 0.38 and the values used keep the bonds' order. The
+  pooled estimate is −9.38 [−11.70, −7.06].
+* A quote with quantity 0 settled 0.00; it is now rejected. A blank quantity
+  prices the quote and leaves the settlement amount blank. Whole face amounts
+  print without ".0".
+* The README and `pyproject.toml` no longer cap Python at 3.13; the suite
+  passes on 3.15.
+* 359 tests.
+
 ## 2026-12-05: out-of-sample input files, ex-coupon window
 
 * **Fix:** one extra column in `quotes.csv` or `curve.csv` (an `isin`, say)

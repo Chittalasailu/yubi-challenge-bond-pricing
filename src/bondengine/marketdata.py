@@ -32,7 +32,7 @@ class Quote:
     quote_type: str
     bid: float | None
     ask: float | None
-    quantity: float = 0.0      # original face amount traded / quoted
+    quantity: float | None = None   # original face amount quoted; None when not given
     source: str = ""
     bid_raw: str = ""          # the quoted text, kept so the mid can be formed exactly
     ask_raw: str = ""
@@ -120,7 +120,7 @@ def parse_quote_row(row: dict[str, str]) -> Quote:
         quote_type=qt,
         bid=_num(row.get("bid"), "bid"),
         ask=_num(row.get("ask"), "ask"),
-        quantity=_num(row.get("quantity"), "quantity") or 0.0,
+        quantity=_num(row.get("quantity"), "quantity"),
         source=(row.get("source") or "").strip(),
         bid_raw=(row.get("bid") or "").strip(),
         ask_raw=(row.get("ask") or "").strip(),
@@ -178,8 +178,8 @@ def validate(check: QuoteCheck, known_ids: Container[str], cfg: ValidationConfig
         r.append(f"trade_date {q.trade_date} is after as-of {cfg.as_of}")
     elif (cfg.as_of - q.trade_date).days > cfg.max_staleness_days:
         r.append(f"stale quote ({(cfg.as_of - q.trade_date).days} days old, max {cfg.max_staleness_days} days)")
-    if q.quantity < 0 or not math.isfinite(q.quantity):
-        r.append("quantity must be a non-negative number")
+    if q.quantity is not None and not (math.isfinite(q.quantity) and q.quantity > 0):
+        r.append(f"quantity {q.quantity:g} must be a positive face amount (leave it blank for none)")
 
     named = [(n, s) for n, s in (("bid", q.bid), ("ask", q.ask)) if s is not None]
     sides = [s for _, s in named]

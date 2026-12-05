@@ -38,7 +38,7 @@ def test_sample_pipeline(sample_dir, tmp_path):
         assert r["dv01"] > 0 and r["modified_duration"] > 0
         assert r["demand_elasticity_price"] < 0
     pooled = json.loads((tmp_path / "a" / "elasticity.json").read_text())["pooled_fixed_effects"]
-    assert pooled["ci_low"] < -9.0 < pooled["ci_high"]          # sample data drawn with e = -9
+    assert pooled["ci_low"] < -9.0 < pooled["ci_high"]          # per-bond truths in the sample average -9
 
 
 def test_pipeline_is_byte_deterministic(sample_dir, tmp_path):

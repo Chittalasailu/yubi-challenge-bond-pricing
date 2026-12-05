@@ -126,3 +126,16 @@ def test_padded_duplicate_bond_id_is_rejected(book, tmp_path):
     res = run_pipeline(book, tmp_path / "out")
     assert any(r["bond_id"] == "SYN-ZCB-2028" and r["reason"] == "duplicate bond_id" for r in res["rejections"])
     assert res["summary"]["term_sheets_loaded"] == 12
+
+
+def test_quote_quantity_zero_is_rejected_and_blank_prices_without_a_settlement_amount(sample_dir, tmp_path):
+    data = tmp_path / "data"
+    shutil.copytree(sample_dir, data)
+    with open(data / "quotes.csv", "a", encoding="utf-8") as fh:
+        fh.write("SYN-GSEC-718-2034,2026-12-01,CLEAN_PRICE,98.00,98.10,0,zero\n"
+                 "SYN-GSEC-718-2034,2026-12-01,CLEAN_PRICE,98.00,98.10,,blank\n")
+    res = run_pipeline(data, tmp_path / "out")
+    assert any(r["reason"].startswith("quantity 0 must be a positive face amount") for r in res["rejections"])
+    blank = [r for r in res["priced"] if r["quantity"] is None]
+    assert len(blank) == 1 and blank[0]["settlement_amount"] is None
+    assert all(isinstance(r["quantity"], int) for r in res["priced"] if r["quantity"] is not None)

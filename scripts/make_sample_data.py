@@ -3,8 +3,11 @@
     python scripts/make_sample_data.py
 
 Term sheets are hand-written to cover the supported conventions. Quotes are
-priced off the sample curve plus a seeded random credit spread. Trade prints
-are drawn with a known elasticity so the estimator can be checked against it.
+priced off the sample curve plus one seeded credit spread per bond; yesterday's
+quote differs from today's by the benchmark's move that day plus a few bp of
+noise, as a real bond's would. Trade prints are drawn with a known elasticity
+per bond (TRUE_ELASTICITY, averaging -9) so the estimator, and its partial
+pooling across bonds, can be checked against it.
 Each print has a trade date in the last year; its price moves with
 a shared benchmark yield (benchmark.csv, a random walk) through the bond's
 duration, and demand also moves it. The engine looks up the benchmark yield
@@ -27,13 +30,23 @@ sys.path.insert(0, str(ROOT / "src"))
 from bondengine.calendars import get_calendar, load_market_holidays  # noqa: E402
 from bondengine.curve import load_curve_csv  # noqa: E402
 from bondengine.instrument import Bond, TermSheet  # noqa: E402
-from bondengine.pricing import price_from_yield  # noqa: E402
+from bondengine.pricing import price_from_yield, yield_to_worst  # noqa: E402
 from bondengine.synthetic import simulate_trades  # noqa: E402
 
 OUT = ROOT / "data" / "sample"
 AS_OF = date(2026, 12, 1)
 SEED = 20261201
-TRUE_ELASTICITY = -9.0
+# Each bond's true price elasticity of demand. They differ by bond, so the
+# partial pooling has something to find, and average -9 over the bonds whose
+# instrument is strong (the short-dated last three are weakly identified).
+TRUE_ELASTICITY = {
+    "SYN-EOM-FEB-2036": -12.0, "SYN-ISDA-BACKSTUB-2035": -6.0, "SYN-GSEC-718-2034": -11.0,
+    "SYN-CALL-875-2033": -7.0, "SYN-LONGSTUB-2032": -10.0, "SYN-STEPUP-2031": -8.0,
+    "SYN-ACT360-2030": -13.0, "SYN-AMORT-840-2030": -5.0, "SYN-NCD-785-2029": -9.0,
+    "SYN-ZCB-2028": -9.0, "SYN-MONTHLY-925-2027": -9.0, "SYN-FINAL-PERIOD-2027": -9.0,
+}
+MEAN_TRUE_ELASTICITY = -9.0
+QUOTE_DAILY_NOISE = 0.0002     # 2 bp of bond-specific yield change a day on top of the benchmark move
 # Demand also moves the price (a buyer wanting size pays up), as in a real market.
 # This is what biases OLS; the benchmark yield move written as `instrument` does not.
 PRICE_IMPACT = 0.02
@@ -121,19 +134,23 @@ def main() -> None:
             bond = Bond(TermSheet.from_dict(raw))
         except ValueError:
             continue
+        spread = rng.uniform(0.004, 0.025)   # the bond's credit spread, the same on both days
         for lag in (1, 0):  # yesterday's and today's quote
             trade_date = date.fromordinal(AS_OF.toordinal() - lag)
             if not bond.calendar.is_business_day(trade_date):
                 continue
             settle = bond.settlement_date(trade_date)
             ttm = (bond.ts.maturity_date - settle).days / 365.0
-            y = float(curve.zero_rate(ttm)) + rng.uniform(0.004, 0.025)
+            y = float(curve.zero_rate(ttm)) + spread
+            if lag:   # yesterday: today's level less the benchmark's move since, plus bond-specific noise
+                y += bench_on.get(trade_date, bench_on[AS_OF]) - bench_on[AS_OF] + rng.normal(0.0, QUOTE_DAILY_NOISE)
             r = price_from_yield(bond, settle, y)
             half = rng.uniform(0.02, 0.10)
             qty = float(rng.choice([1e6, 5e6, 1e7, 2.5e7]))
             if lag == 0 and raw["bond_id"] == "SYN-CALL-875-2033":
-                quotes.append([raw["bond_id"], str(trade_date), "YIELD", f"{y + 0.0005:.6f}",
-                               f"{y - 0.0005:.6f}", f"{qty:.0f}", "dealer-2"])
+                ytw = yield_to_worst(bond, settle, r.clean).yield_   # a callable bond is quoted to worst
+                quotes.append([raw["bond_id"], str(trade_date), "YIELD", f"{ytw + 0.0005:.6f}",
+                               f"{ytw - 0.0005:.6f}", f"{qty:.0f}", "dealer-2"])
             else:
                 quotes.append([raw["bond_id"], str(trade_date), "CLEAN_PRICE", f"{r.clean - half:.4f}",
                                f"{r.clean + half:.4f}", f"{qty:.0f}", "dealer-1"])
@@ -144,7 +161,8 @@ def main() -> None:
                 days = sorted(window[i] for i in trng.integers(0, len(window), n))
                 moves = [bench_on[d] - bench_on[AS_OF] for d in days]   # yield then, relative to today
                 for d, t in zip(days, simulate_trades(trng, raw["bond_id"], r.clean, r.modified_duration,
-                                                      TRUE_ELASTICITY, n, price_impact=PRICE_IMPACT,
+                                                      TRUE_ELASTICITY[raw["bond_id"]], n,
+                                                      price_impact=PRICE_IMPACT,
                                                       yield_moves=moves)):
                     trades.append([t["bond_id"], str(d), t["price"], t["quantity"]])
     # Deliberately bad rows: each must be rejected with a reason.

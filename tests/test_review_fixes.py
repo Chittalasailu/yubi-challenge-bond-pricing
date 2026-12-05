@@ -88,7 +88,7 @@ def test_one_mistyped_trade_price_is_rejected_and_changes_nothing(book, tmp_path
     res = _run(book, tmp_path, "b")
     bad = [r for r in res["rejections"] if r["stage"] == "trades row 810"]
     reason = bad[0]["reason"] if bad else ""
-    assert "likely a bad print" in reason and "is 0.099 times the bond's median trade price 97.9204" in reason
+    assert "likely a bad print" in reason and "is 0.103 times the bond's median trade price 94.2829" in reason
     assert "refused above 5x or below 1/5 of the median" in reason
     assert res["summary"]["pooled_demand_elasticity"] == base["summary"]["pooled_demand_elasticity"]
     for a, b in zip(base["priced"], res["priced"]):

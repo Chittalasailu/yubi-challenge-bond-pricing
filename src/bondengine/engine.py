@@ -341,8 +341,11 @@ def price_quote(bond: Bond, chk: QuoteCheck, curve: ZeroCurve | None,
         "convexity": worst.convexity, "dv01": worst.dv01,
         "price_yield_elasticity": worst.yield_elasticity, "z_spread": zs,
         "ex_coupon": worst.ex_coupon, "convention": worst.convention,
-        "quantity": q.quantity,
-        "settlement_amount": str(settlement_amount(dirty_exact, q.quantity, outstanding_factor)),
+        # A whole face amount prints as 25000000, not 25000000.0. Without a quantity there is
+        # nothing to settle, so the amount is left blank.
+        "quantity": None if q.quantity is None else int(q.quantity) if q.quantity.is_integer() else q.quantity,
+        "settlement_amount": None if q.quantity is None else
+        str(settlement_amount(dirty_exact, q.quantity, outstanding_factor)),
     }
 
 
