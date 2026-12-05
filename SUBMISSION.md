@@ -6,7 +6,7 @@
 
 **GitHub Repository Link:** https://github.com/Chittalasailu/yubi-challenge-bond-pricing
 
-**Target Commit Hash:** fd1c8591d9458fd9a4d985d5ba8784a196b8c5f8 (the next commit changes only this file)
+**Target Commit Hash:** e82a0391bd17c9678677482007e3f290863f3738 (the next commit changes only this file)
 
 ## 1. Problem Definition
 Turn term sheets and quotes into price, yield, accrued interest and risk that are reproducible to the paisa, follow market conventions, scale to a whole book, and show how demand reacts to price.
@@ -33,7 +33,7 @@ Dirty price per 100 outstanding is P(y) = Σ Aᵢ(1+y/f)^(−tᵢ) with Aᵢ > 0
 * **Elasticity:** ln Q = aᵢ + ε ln P within bond, 2SLS on the trade-date benchmark yield (demand moves price, biasing OLS), HC1 errors, DerSimonian-Laird pooling; weak-instrument bonds (F < 10) pooled.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-346 tests, plus a 36,864-case convention sweep. Property tests draw random term sheets across every convention (3,000 cases each under stress):
+353 tests, plus a 36,864-case convention sweep. Property tests draw random term sheets across every convention (3,000 cases each under stress):
 * price↔yield round trip within 1e-10; price strictly decreasing and convex; Macaulay duration ≤ last cash-flow time;
 * principal repaid equals face exactly; accrued interest within [0, coupon], or [−coupon, 0] when ex-coupon;
 * scalar and vector kernels agree (price 1e-12 relative); outputs byte-identical across runs;
