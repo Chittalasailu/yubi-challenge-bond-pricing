@@ -87,7 +87,9 @@ def test_one_mistyped_trade_price_is_rejected_and_changes_nothing(book, tmp_path
     _append(book / "trades.csv", "SYN-GSEC-718-2034,2026-12-01,9.6940443,4597837.22\n")   # 96.94 typed as 9.69
     res = _run(book, tmp_path, "b")
     bad = [r for r in res["rejections"] if r["stage"] == "trades row 810"]
-    assert bad and "likely a bad print" in bad[0]["reason"] and "from the bond's median" in bad[0]["reason"]
+    reason = bad[0]["reason"] if bad else ""
+    assert "likely a bad print" in reason and "is 0.099 times the bond's median trade price 97.9204" in reason
+    assert "refused above 5x or below 1/5 of the median" in reason
     assert res["summary"]["pooled_demand_elasticity"] == base["summary"]["pooled_demand_elasticity"]
     for a, b in zip(base["priced"], res["priced"]):
         assert a["demand_elasticity_price"] == b["demand_elasticity_price"]
@@ -140,7 +142,7 @@ def test_sample_book_drops_its_weakly_identified_bonds(sample_dir, tmp_path):
     # The two shortest bonds barely move with the benchmark, so their own IV estimates are not kept.
     res = run_pipeline(sample_dir, tmp_path / "out")
     assert [w.split(":")[0] for w in res["warnings"]] == ["SYN-FINAL-PERIOD-2027", "SYN-ZCB-2028"]
-    assert all("weak instrument" in w and "the pooled elasticity is" in w for w in res["warnings"])
+    assert all("weak instrument" in w and w.endswith("the pooled elasticity is used") for w in res["warnings"])
     assert not any("is positive" in w for w in res["warnings"])
 
 

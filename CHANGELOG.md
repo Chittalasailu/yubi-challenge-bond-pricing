@@ -4,6 +4,14 @@ The engine was written over three days, 3–5 December 2026. Each round of
 review found problems, and each round's fixes landed with tests for them.
 Dates and commits below are as recorded in git.
 
+## 2026-12-05: message wording
+
+* The weak-instrument warning was cut off ("the pooled elasticity is"); it now
+  ends "the pooled elasticity is used".
+* The bad-print rejection said "99.0% from median (limit 400%)", which read as
+  inside the limit. It now gives the ratio to the median and the rule: refused
+  above 5x or below 1/5 of the median.
+
 ## 2026-12-05: checks beyond random draws
 
 * `scripts/convention_sweep.py` builds a bond for every combination of day

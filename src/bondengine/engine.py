@@ -209,7 +209,7 @@ def estimate_demand(trades_path: Path, bonds: dict[str, Bond], cfg: ValidationCo
         if e.first_stage_f is not None and e.first_stage_f < WEAK_INSTRUMENT_F:
             warnings.append(f"{bid}: weak instrument (first-stage F {e.first_stage_f:.1f}, below "
                             f"{WEAK_INSTRUMENT_F:g}), so its own IV estimate {e.elasticity:+.4g} is not used; "
-                            f"the pooled elasticity is")
+                            f"the pooled elasticity is used")
             continue
         per_bond[bid] = e
     pooled = None

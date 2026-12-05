@@ -163,11 +163,11 @@ def screen_prices(prices, max_deviation: float, max_mads: float, min_prints: int
     mad = 1.4826 * float(np.median(dev))
     band = math.log1p(max_deviation)
     ref = math.exp(med)
+    factor = 1.0 + max_deviation
     for k in range(p.size):
-        rel = abs(p[k] / ref - 1.0)
         if dev[k] > band:
-            out[k] = (f"price {p[k]:g} is {rel:.1%} from the bond's median trade price {ref:.6g} "
-                      f"(limit {max_deviation:.0%}); likely a bad print")
+            out[k] = (f"price {p[k]:g} is {p[k] / ref:.3g} times the bond's median trade price {ref:.6g} "
+                      f"(refused above {factor:g}x or below 1/{factor:g} of the median); likely a bad print")
         elif mad > 0 and dev[k] > max_mads * mad:
             out[k] = (f"price {p[k]:g} is {dev[k] / mad:.1f} robust standard deviations from the bond's "
                       f"median trade price {ref:.6g} (limit {max_mads:g}); likely a bad print")
