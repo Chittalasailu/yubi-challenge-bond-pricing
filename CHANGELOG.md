@@ -14,6 +14,8 @@ Dates and commits below are as recorded in git.
 * Stale-quote and too-wide-spread rejections now state their limit, as the
   yield-spread one already did: "30 days old, max 5 days", "17.14% too wide
   (max 5.00%)".
+* The README explains `r_squared` in `elasticity.json`: for IV it can be
+  negative and is not a measure of fit.
 * 339 tests.
 
 ## 2026-12-05: checks beyond random draws
