@@ -10,7 +10,11 @@ Dates and commits below are as recorded in git.
   ends "the pooled elasticity is used".
 * The bad-print rejection said "99.0% from median (limit 400%)", which read as
   inside the limit. It now gives the ratio to the median and the rule: refused
-  above 5x or below 1/5 of the median.
+  above 5x or below 1/5 of the median. The README describes it the same way.
+* Stale-quote and too-wide-spread rejections now state their limit, as the
+  yield-spread one already did: "30 days old, max 5 days", "17.14% too wide
+  (max 5.00%)".
+* 339 tests.
 
 ## 2026-12-05: checks beyond random draws
 

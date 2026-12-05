@@ -85,6 +85,12 @@ def test_quote_rejections(kw, needle):
     assert any(needle in r for r in chk.reasons)
 
 
+def test_rejection_reasons_state_their_limit():
+    # A reason that gives only the measured value leaves the reader to look up the rule.
+    assert "stale quote (30 days old, max 5 days)" in _check(trade_date=date(2026, 11, 1)).reasons
+    assert "bid/ask spread 17.14% too wide (max 5.00%)" in _check(bid=80.0, ask=95.0).reasons
+
+
 def test_quote_accept_and_one_sided():
     assert _check().mid == pytest.approx(99.1)
     one = _check(ask=None)          # one side is a bid, not a market: refused, as the README says

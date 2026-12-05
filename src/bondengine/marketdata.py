@@ -175,7 +175,7 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
     if q.trade_date > cfg.as_of:
         r.append(f"trade_date {q.trade_date} is after as-of {cfg.as_of}")
     elif (cfg.as_of - q.trade_date).days > cfg.max_staleness_days:
-        r.append(f"stale quote ({(cfg.as_of - q.trade_date).days} days old)")
+        r.append(f"stale quote ({(cfg.as_of - q.trade_date).days} days old, max {cfg.max_staleness_days} days)")
     if q.quantity < 0 or not math.isfinite(q.quantity):
         r.append("quantity must be a non-negative number")
 
@@ -200,7 +200,7 @@ def validate(check: QuoteCheck, known_ids: set[str], cfg: ValidationConfig) -> Q
             r.append(f"crossed market bid={q.bid} ask={q.ask}")
         mid = 0.5 * (q.bid + q.ask)
         if is_price and mid > 0 and (q.ask - q.bid) / mid > cfg.max_relative_spread:
-            r.append(f"bid/ask spread {(q.ask - q.bid) / mid:.2%} too wide")
+            r.append(f"bid/ask spread {(q.ask - q.bid) / mid:.2%} too wide (max {cfg.max_relative_spread:.2%})")
         if not is_price and q.bid - q.ask > cfg.max_yield_spread:
             r.append(f"bid/ask yield spread {(q.bid - q.ask) * 1e4:.1f} bp too wide "
                      f"(max {cfg.max_yield_spread * 1e4:.1f} bp)")
