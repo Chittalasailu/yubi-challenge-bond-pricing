@@ -67,10 +67,30 @@ def _in_band(x: float, band: tuple[float, float], what: str, hint: str = "") -> 
         raise ValueError(f"{what} {x!r} outside sanity band [{lo}, {hi}]{hint}")
 
 
+REQUEST_FIELDS = frozenset({"term_sheet", "trade_date", "settlement_date", "yield", "clean_price"})
+
+
+def parse_body(raw: bytes) -> Any:
+    """The request body as JSON; a parse failure says where, in the same words as the file readers."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"request body is not valid JSON at line {exc.lineno} column {exc.colno} "
+                         f"({exc.msg})") from None
+    except UnicodeDecodeError:
+        raise ValueError("request body is not valid UTF-8 JSON") from None
+
+
 def handle_price(payload: dict, holidays: HolidayMap | None = None) -> dict:
     """Price one bond. ``holidays`` is the same per-calendar holiday map the batch run uses."""
     if not isinstance(payload, dict):
         raise ValueError("body must be a JSON object")
+    # A misspelt key must not be dropped: "settlment_date" would otherwise price at
+    # T+1 from trade_date without a word.
+    unknown = set(payload) - REQUEST_FIELDS
+    if unknown:
+        raise ValueError(f"unknown request fields: {sorted(unknown)}; "
+                         f"allowed: {sorted(REQUEST_FIELDS)}")
     raw_ts = payload.get("term_sheet")
     if not isinstance(raw_ts, dict):
         raise ValueError("term_sheet must be a JSON object")
@@ -187,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
                                       f"pricing; retry shortly"}, {"Retry-After": "1"})
             return
         try:
-            payload = json.loads(raw)
+            payload = parse_body(raw)
             body = handle_price(payload, getattr(self.server, "holidays", None))
         except INPUT_ERRORS as exc:
             msg = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"

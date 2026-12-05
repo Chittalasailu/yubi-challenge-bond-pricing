@@ -98,3 +98,38 @@ def test_api_body_size_errors_are_distinct(api, data, code, needle):
     with pytest.raises(urllib.error.HTTPError) as exc:
         urllib.request.urlopen(req, timeout=10)
     assert exc.value.code == code and needle in json.loads(exc.value.read())["error"]
+
+
+def test_api_refuses_unknown_request_fields():
+    # A misspelt settlement_date used to be ignored, and the bond priced at T+1 from trade_date.
+    body = {"term_sheet": SHEET, "trade_date": "2026-12-01", "clean_price": 99.5, "settlment_date": "2026-12-04"}
+    with pytest.raises(ValueError, match=r"^unknown request fields: \['settlment_date'\]; allowed: "):
+        handle_price(body)
+    del body["settlment_date"]
+    assert handle_price(body)["settlement"] == "2026-12-02"
+
+
+@pytest.mark.parametrize("data,code,needle", [
+    (b"{not json", 400, "request body is not valid JSON at line 1 column 2"),
+    (json.dumps({"term_sheet": SHEET, "trade_date": "2026-12-01", "clean_price": 99.5, "x": 1}).encode(),
+     400, "unknown request fields: ['x']"),
+], ids=["bad-json", "unknown-field"])
+def test_api_answers_bad_bodies_in_plain_words(api, data, code, needle):
+    req = urllib.request.Request(api, data=data, method="POST")
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(req, timeout=10)
+    assert exc.value.code == code and needle in json.loads(exc.value.read())["error"]
+
+
+def test_price_command_as_the_readme_shows_it(sample_dir, tmp_path, capsys):
+    from bondengine.cli import main
+    sheet = tmp_path / "bond.json"
+    sheet.write_text(json.dumps(SHEET), encoding="utf-8")
+    base = ["price", "--term-sheet", str(sheet), "--settle", "2026-12-02", "--data", str(sample_dir)]
+    assert main(base + ["--price", "99.5"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["settlement"] == "2026-12-02" and out["yield"] == pytest.approx(0.080575, abs=1e-6)
+    assert main(base + ["--yield", "0.080575"]) == 0
+    assert json.loads(capsys.readouterr().out)["clean"] == pytest.approx(99.5, abs=1e-4)
+    assert main(base + ["--price", "0.5"]) == 2
+    assert capsys.readouterr().err.strip() == "error: clean_price 0.5 outside sanity band [1.0, 500.0]"

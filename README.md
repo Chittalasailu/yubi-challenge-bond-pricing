@@ -25,8 +25,7 @@ On the development laptop, a slow machine (see SUBMISSION §6), a fresh clone ra
 
 Other targets: `make test`, `make stress` (3,000 random bonds per property), `make bench` (100k bonds), `make serve` (HTTP API on port 8080). `PYTHONPATH=src python scripts/time_run.py 2000` times the end-to-end `run` on a random book against the vector kernel.
 
-Two GitHub Actions workflows check every push on clean machines: `docker.yml` runs `make run` on Ubuntu (Docker build, in-image test suite, sample run), and `tests.yml` runs the no-Docker scripts natively, `./run.sh` on Ubuntu and macOS and `.
-un.ps1` on Windows.
+Two GitHub Actions workflows check every push on clean machines: `docker.yml` runs `make run` on Ubuntu (Docker build, in-image test suite, sample run), and `tests.yml` runs the no-Docker scripts natively, `./run.sh` on Ubuntu and macOS and `.\run.ps1` on Windows.
 
 Pinning: the base image is pinned by digest, every package in `requirements.txt` (transitive ones included) is pinned to one version with the sha256 of each published file, and every install runs `pip install --no-deps --require-hashes` followed by `pip check` in the image. The CI action is pinned to a commit. A test checks all three.
 
@@ -144,19 +143,28 @@ Response (200), for the request above:
 
 | Status | When |
 |---|---|
-| 400 | bad input: unknown field, bad date, value outside the sanity bands, settlement after maturity, and so on |
+| 400 | bad input: body not valid JSON, unknown field (in the request or the term sheet), bad date, value outside the sanity bands, settlement after maturity, and so on |
 | 404 | any path other than `POST /v1/price` and `GET /healthz` |
 | 408 | the request body did not arrive within the 10 s socket timeout |
 | 413 | the body is over 256 KB |
 | 500 | an unexpected fault (the connection still gets an answer) |
 | 503 | 4 requests were already pricing and none finished within 10 s; retry after the `Retry-After` seconds |
 
-Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Each socket read times out after 10 s, so a client that stalls mid-request gets a 408 (or a closed connection) and cannot hold a handler thread. Load is bounded: at most 256 connections are served at once (one past that is closed straight away, without a thread), and at most 4 requests price at the same time, since the largest allowed callable bond (1,440 monthly periods with a call on each coupon date) costs a few seconds of CPU. Callable bonds return the worst-case workout.
+The request takes only `term_sheet`, `trade_date` or `settlement_date`, and `yield` or `clean_price`; any other key is refused with a 400 that names it, so a misspelt `settlement_date` cannot be dropped and the bond priced at T+1 instead. Send exactly one of `yield` or `clean_price`, as a JSON number (a string such as `"0.08"` is refused). The input and the computed result must sit inside the default sanity bands of quote validation (clean price 1–500, yield −10% to 200%). These API bands are fixed in code; the batch run reads its bands from `config.json`. A `settlement_date` must be a business day in the bond's calendar (holiday files included). Bad input returns HTTP 400 with the reason and never a guessed price; an unexpected fault returns 500 rather than a dropped connection. Each socket read times out after 10 s, so a client that stalls mid-request gets a 408 (or a closed connection) and cannot hold a handler thread. Load is bounded: at most 256 connections are served at once (one past that is closed straight away, without a thread), and at most 4 requests price at the same time, since the largest allowed callable bond (1,440 monthly periods with a call on each coupon date) costs a few seconds of CPU. Callable bonds return the worst-case workout.
+
+The `price` command prices one bond from the command line, with the same checks and the same JSON output as the API. `--term-sheet` is a file holding one term sheet (the `term_sheet` object above), `--settle` the settlement date, and one of `--price` (clean) or `--yield` (decimal):
+
+```bash
+python -m bondengine price --term-sheet bond.json --settle 2026-12-02 --price 99.5 --data data/sample
+python -m bondengine price --term-sheet bond.json --settle 2026-12-02 --yield 0.080575
+```
+
+Bad input prints `error: <reason>` and exits with code 2.
 
 ## Tests
 
 ```bash
-PYTHONPATH=src python -m pytest                              # 339 tests (each property runs 60 random bonds)
+PYTHONPATH=src python -m pytest                              # 343 tests (each property runs 60 random bonds)
 HYPOTHESIS_PROFILE=stress PYTHONPATH=src python -m pytest tests/test_invariants.py tests/test_calendar_schedule.py tests/test_daycount.py
 PYTHONPATH=src python scripts/convention_sweep.py          # every convention combination
 PYTHONPATH=src python scripts/elasticity_study.py          # the estimator under broken assumptions

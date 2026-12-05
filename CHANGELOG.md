@@ -4,6 +4,19 @@ The engine was written over three days, 3–5 December 2026. Each round of
 review found problems, and each round's fixes landed with tests for them.
 Dates and commits below are as recorded in git.
 
+## 2026-12-05: API request strictness, `price` documented
+
+* **Fix:** the API ignored unknown top-level keys, so a misspelt
+  `settlement_date` was dropped and the bond priced at T+1 from `trade_date`
+  without a word. Any key other than `term_sheet`, `trade_date`,
+  `settlement_date`, `yield` and `clean_price` is now a 400 that names it.
+* A body that is not valid JSON gets "request body is not valid JSON at line L
+  column C (...)" instead of the bare parser message.
+* The README documents the `price` command (`--term-sheet`, `--settle`,
+  `--price` or `--yield`), and a test runs it as shown. The README's
+  `.\run.ps1` had lost its backslash to a line break; restored.
+* 343 tests.
+
 ## 2026-12-05: message wording
 
 * The weak-instrument warning was cut off ("the pooled elasticity is"); it now
