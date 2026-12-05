@@ -128,3 +128,14 @@ def test_vector_kernel_matches_scalar(seed_list, ys):
     solved, ok = bp.solve_yields([r.clean for r in scalar])
     assert ok.all()
     np.testing.assert_allclose(solved, y, atol=1e-10)
+
+
+def test_30e360_isda_final_coupon_on_a_february_maturity_is_a_full_coupon():
+    # Found by the stress profile (seed 7098): the grid put the February maturity at -2/360
+    # of a period, so the exact last coupon was 4.2761 while the float kernel paid 4.30.
+    from tests.conftest import make_bond
+    b = make_bond(issue_date="2046-02-28", maturity_date="2051-02-28", coupon_rate="0.043", frequency=1,
+                  day_count="30E/360-ISDA", eom=True)
+    assert b.coupon_grid.pos(b.ts.maturity_date) == 0
+    assert b.cashflows[-1].interest == Fraction(43, 10)
+    assert float(b.cashflows[-1].amount) == b._amount_f[-1]

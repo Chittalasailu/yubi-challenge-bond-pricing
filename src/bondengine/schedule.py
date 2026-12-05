@@ -117,6 +117,11 @@ class NotionalGrid:
 def _grid_pos(grid: NotionalGrid, x: date) -> Fraction:
     k = grid.locate(x)
     g0, g1 = grid.date_at(k), grid.date_at(k - 1)
+    if x == g0:
+        # A grid date is exactly k periods out. Asking the day count for zero days can
+        # fail: 30E/360-ISDA moves a February month-end start to the 30th but leaves the
+        # maturity date alone, so maturity-to-maturity would count -2 days.
+        return Fraction(-k)
     return Fraction(-k) + Fraction(grid._days(g0, x), grid._days(g0, g1))
 
 
