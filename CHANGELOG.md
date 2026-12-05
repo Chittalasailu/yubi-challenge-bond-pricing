@@ -4,6 +4,20 @@ The engine was written over three days, 3–5 December 2026. Each round of
 review found problems, and each round's fixes landed with tests for them.
 Dates and commits below are as recorded in git.
 
+## 2026-12-05: checks beyond random draws
+
+* `scripts/convention_sweep.py` builds a bond for every combination of day
+  count, frequency, stub, end-of-month flag, business-day rule and awkward
+  issue and maturity dates, and checks each against the invariants: 36,608 bonds, no failures (256 more
+  term sheets are refused by input validation).
+  Run against the old grid code, it fails 348 of 1,529 30E/360-ISDA cases, so
+  it would have caught the February bug below at once.
+* `scripts/elasticity_study.py` measures the estimator when the data break its
+  assumptions: IV stays on target, with 94–97% interval coverage, under heavy
+  tails, uneven noise, few prints and mixed elasticities. An invalid instrument
+  breaks it, which is documented as the method's one assumption about the market.
+* 338 tests.
+
 ## 2026-12-05: real-data instrument, weak identification, a stress-found fix
 
 * **Fix:** a 30E/360-ISDA bond maturing on a February month-end had its exact
