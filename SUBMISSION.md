@@ -6,10 +6,10 @@
 
 **GitHub Repository Link:** https://github.com/Chittalasailu/yubi-challenge-bond-pricing
 
-**Target Commit Hash:** 42a3b498949fd4ed050ae6a44c103ca50021465c
+**Target Commit Hash:** 121ca867a18fc66387bed52c627b4d187f3d58be
 
 ## 1. Problem Definition
-Turn term sheets and quotes into price, yield, accrued interest and risk that are reproducible to the paisa, follow real market conventions, scale to a whole book, and show how demand reacts to price.
+Turn term sheets and quotes into price, yield, accrued interest and risk that are reproducible to the paisa, follow market conventions, scale to a whole book, and show how demand reacts to price.
 
 ## 2. Solution Approach with Use Case
 A dealer loads term sheets and end-of-day quotes:
@@ -30,10 +30,10 @@ Dirty price per 100 outstanding is P(y) = Σ Aᵢ(1+y/f)^(−tᵢ) with Aᵢ > 0
 * **Anchor-based schedules** (`maturity − k·months`) prevent 31st→28th drift.
 * **Ragged vector kernel:** flat cash-flow arrays and `np.add.reduceat`, with no padding.
 * **Curve:** log-linear discount factors bootstrapped one pillar at a time (Illinois root), so inputs reprice exactly.
-* **Elasticity:** ln Q = aᵢ + ε ln P within bond, 2SLS on a benchmark-yield instrument (demand moves price, biasing OLS), HC1 errors, DerSimonian-Laird pooling.
+* **Elasticity:** ln Q = aᵢ + ε ln P within bond, 2SLS on the trade-date benchmark yield (demand moves price, biasing OLS), HC1 errors, DerSimonian-Laird pooling; weak-instrument bonds (F < 10) pooled.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Tested by 304 tests. Property tests draw random term sheets across every convention; each property also ran on 3,000 cases:
+Tested by 327 tests. Property tests draw random term sheets across every convention (3,000 cases each under stress):
 * price↔yield round trip within 1e-10; price strictly decreasing and convex; Macaulay duration ≤ last cash-flow time;
 * principal repaid equals face exactly; accrued interest within [0, coupon], or [−coupon, 0] when ex-coupon;
 * scalar and vector kernels agree (price 1e-12 relative); outputs byte-identical across runs;
@@ -57,7 +57,7 @@ Setup: slow Windows 11 laptop (`sum(range(10⁷))` takes 1.8 s), Python 3.12.1, 
 ## 7. Trade-Off Analysis & Scalability Limits
 * Exact rational cash flows are built lazily; only reports and settlement pay for them.
 * `run`'s bottleneck is quote-by-quote scalar pricing with full analytics (14 of 22 s), then schedules. The vector kernel solves the same yields in 0.7 s, but only `bench` uses it. At 10×: vector kernel for `run` yields and risk, scalar only for settlement and Z-spread; cache bonds by term-sheet hash; shard across processes.
-* Vector memory is about 16 bytes per cash flow; larger books run in independent chunks.
+* Vector memory is about 16 bytes per cash flow; larger books run in chunks.
 
 ## 8. AI Assistance Audit Log
 Tools used: Claude Code (Anthropic's Claude models) for code, tests and reviews.
@@ -66,5 +66,5 @@ Flaws in AI output, diagnosed and fixed:
 1. **Curve bootstrap:** the pillar was appended before its root solve, so the residual saw a duplicate time. It now solves first; an exact-reprice test covers it.
 2. **Solver start:** the linear guess (ΣA/P − 1)/t gave 136% for a 29-year zero at 13.5%, forcing 27 bisection passes. The zero-equivalent guess solves 5× faster.
 3. **Shrinkage:** a method-of-moments τ² gave per-bond estimates weight 0.95 on homogeneous data, because one short bond had a huge standard error. DerSimonian-Laird fixed it.
-4. **Tests:** a wrong stub date and an over-tight pull-to-par tolerance, corrected after checking dates by hand.
-5. **Conventions:** amortising ex-coupon rebates, late mid-period steps and unequal month-end 30/360 coupons; each now has a regression test.
+4. **Tests:** a wrong stub date and an over-tight pull-to-par tolerance, corrected by hand-checking.
+5. **Conventions:** amortising ex-coupon rebates, late coupon steps, unequal month-end 30/360 coupons, a short 30E/360-ISDA February final coupon; all regression-tested.
