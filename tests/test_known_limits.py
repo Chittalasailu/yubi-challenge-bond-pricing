@@ -318,3 +318,21 @@ def test_the_simulator_takes_given_yield_moves():
     assert [x["instrument"] for x in t] == [0.0, 0.01, -0.01]
     with pytest.raises(ValueError, match="yield_moves needs 4 values, got 3"):
         simulate_trades(np.random.default_rng(1), "B", 100.0, 5.0, -9.0, 4, yield_moves=[0.0, 0.01, -0.01])
+
+
+# ------------------------------------------------- the estimator when the data break its assumptions
+@pytest.mark.parametrize("scenario", ["heavy tails", "uneven noise", "few prints", "mixed bonds"])
+def test_iv_stays_on_target_when_the_data_break_its_assumptions(scenario):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from elasticity_study import study
+    r = study(scenario, reps=120)
+    assert abs(r["iv_mean"] - r["target"]) < 0.4
+    assert 0.88 <= r["iv_cover"] <= 1.0                      # binomial SE at 120 draws: 2 pp
+    assert r["ols_mean"] > r["iv_mean"] + 1.0                # OLS still biased towards zero
+
+
+def test_an_invalid_instrument_breaks_iv_as_documented():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from elasticity_study import study
+    r = study("bad instrument", reps=60)
+    assert r["iv_cover"] < 0.2 and r["iv_mean"] < -11.0
