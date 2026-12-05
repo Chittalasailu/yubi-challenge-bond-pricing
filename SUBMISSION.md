@@ -13,23 +13,23 @@ Turn term sheets and quotes into price, yield, accrued interest and risk that ar
 
 ## 2. Solution Approach with Use Case
 A dealer loads term sheets and end-of-day quotes:
-1. Term sheets are validated strictly; a bad sheet is reported and the rest still prices.
+1. Term sheets are validated strictly; a bad sheet is reported; the rest still prices.
 2. Quotes are screened (crossed, stale, wide, one-sided, garbled), with a reason per rejection.
 3. Accepted quotes give clean/dirty price, YTM/YTW, duration, convexity, DV01 and Z-spread.
 4. Trade prints give price elasticity of demand, also restated against yield.
 
-Trade-offs: exact rationals for money changing hands, doubles for discounting; street and XIRR yields (Indian corporates quote XIRR); NumPy as the only runtime dependency.
+Trade-offs: exact rationals for money changing hands, doubles for discounting; street and XIRR yields (Indian corporates quote XIRR); NumPy is the only dependency.
 
 ## 3. User Interface
-A CLI (`run`, `bench`, `price`, `serve`) and a JSON API (`POST /v1/price`) for single requests, with CSV/JSON outputs.
+CLI (`run`, `bench`, `price`, `serve`), JSON API (`POST /v1/price`), CSV/JSON outputs.
 
 ## 4. System Architecture & Technical Approach
 Dirty price per 100 outstanding is P(y) = Σ Aᵢ(1+y/f)^(−tᵢ) with Aᵢ > 0 and tᵢ ≥ 0. P is strictly decreasing and convex on y > −f, so every positive price has exactly one yield. Bracketed Newton (bisection fallback) cannot diverge; it starts from the zero-equivalent guess f((ΣA/P)^(1/t̄) − 1).
 
-* **NotionalGrid** maps dates to coupon-period positions; ICMA stub accrual and street exponents share it, so they cannot drift apart.
+* **NotionalGrid** maps dates to coupon-period positions; ICMA stub accrual and street exponents share it and cannot drift apart.
 * **Anchor-based schedules** (`maturity − k·months`) prevent 31st→28th drift.
-* **Ragged vector kernel:** flat cash-flow arrays and `np.add.reduceat`, with no padding.
-* **Curve:** log-linear discount factors bootstrapped one pillar at a time (Illinois root), so inputs reprice exactly.
+* **Ragged vector kernel:** flat cash-flow arrays and `np.add.reduceat`, no padding.
+* **Curve:** log-linear discount factors bootstrapped pillar by pillar (Illinois root); inputs reprice exactly.
 * **Elasticity:** ln Q = aᵢ + ε ln P within bond, 2SLS on the trade-date benchmark yield (demand moves price, biasing OLS), HC1 errors, DerSimonian-Laird pooling; weak-instrument bonds (F < 10) pooled.
 
 ## 5. Invariants, Concurrency & Edge Conditions
@@ -51,13 +51,13 @@ Setup: slow Windows 11 laptop (`sum(range(10⁷))` takes 1.8 s), Python 3.12.1, 
 | Vector yield solve | 19,800 bonds/s; 20,000/20,000 converged; max error 1.8e-12 |
 | Scalar price p50 / p99 | 258 / 1,780 µs |
 | Scalar yield p50 / p99 | 565 / 5,685 µs |
-| Generation + schedule build | 96 s total (one-off per term sheet) |
+| Generation + schedule build | 96 s (one-off per term sheet) |
 | `run`, 2,000 bonds | 22 s (pricing 7 ms/quote) |
 
 ## 7. Trade-Off Analysis & Scalability Limits
 * Exact rational cash flows are built lazily; only reports and settlement pay for them.
 * `run`'s bottleneck is quote-by-quote scalar pricing with full analytics (14 of 22 s), then schedules. The vector kernel solves the same yields in 0.7 s, but only `bench` uses it. At 10×: vector kernel for `run` yields and risk, scalar only for settlement and Z-spread; cache bonds by term-sheet hash; shard across processes.
-* Vector memory is about 16 bytes per cash flow; larger books run in chunks.
+* Vector memory: about 16 bytes per cash flow; larger books run in chunks.
 
 ## 8. AI Assistance Audit Log
 Tools used: Claude Code (Anthropic's Claude models) for code, tests and reviews.
