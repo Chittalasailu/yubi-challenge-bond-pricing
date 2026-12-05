@@ -109,6 +109,19 @@ def test_api_refuses_unknown_request_fields():
     assert handle_price(body)["settlement"] == "2026-12-02"
 
 
+@pytest.mark.parametrize("dates", [
+    {"trade_date": "2026-12-10", "settlement_date": "2026-12-01"},   # settles before it trades
+    {"trade_date": "2026-12-01", "settlement_date": "2026-12-02"},   # consistent, but one would be ignored
+    {},
+], ids=["contradictory", "both", "neither"])
+def test_api_takes_exactly_one_date(dates):
+    # Both dates used to be accepted, and trade_date silently ignored.
+    with pytest.raises(ValueError, match=r"^give exactly one of 'trade_date' or 'settlement_date'$"):
+        handle_price({"term_sheet": SHEET, "clean_price": 99.5, **dates})
+    assert handle_price({"term_sheet": SHEET, "clean_price": 99.5,
+                         "settlement_date": "2026-12-02"})["settlement"] == "2026-12-02"
+
+
 @pytest.mark.parametrize("data,code,needle", [
     (b"{not json", 400, "request body is not valid JSON at line 1 column 2"),
     (json.dumps({"term_sheet": SHEET, "trade_date": "2026-12-01", "clean_price": 99.5, "x": 1}).encode(),

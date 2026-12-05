@@ -10,12 +10,15 @@ Dates and commits below are as recorded in git.
   `settlement_date` was dropped and the bond priced at T+1 from `trade_date`
   without a word. Any key other than `term_sheet`, `trade_date`,
   `settlement_date`, `yield` and `clean_price` is now a 400 that names it.
+* **Fix:** the API accepted both `trade_date` and `settlement_date` and
+  silently ignored `trade_date`, even when settlement came before the trade.
+  It now takes exactly one, as it already did for `yield` / `clean_price`.
 * A body that is not valid JSON gets "request body is not valid JSON at line L
   column C (...)" instead of the bare parser message.
 * The README documents the `price` command (`--term-sheet`, `--settle`,
   `--price` or `--yield`), and a test runs it as shown. The README's
   `.\run.ps1` had lost its backslash to a line break; restored.
-* 343 tests.
+* 346 tests.
 
 ## 2026-12-05: message wording
 
